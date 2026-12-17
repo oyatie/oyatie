@@ -3,6 +3,30 @@ use mail_api::MessagePage;
 use mail_kernel::Error;
 use rusqlite::{OptionalExtension, params};
 
+pub(super) fn messages(
+    store: &SqliteStore,
+    account: &str,
+    ids: &[String],
+) -> Result<mail_api::MessageSelection, Error> {
+    if ids.len() > 256 {
+        return Err(Error::OverQuota);
+    }
+    let mut db = store.connection.lock().map_err(|_| Error::Unavailable)?;
+    let tx = db.transaction().map_err(storage)?;
+    let revision: u64 = tx
+        .query_row(
+            "SELECT revision FROM accounts WHERE id=?1",
+            [account],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(storage)?
+        .ok_or(Error::NotFound)?;
+    let ids = ids.iter().map(String::as_str).collect();
+    let messages = crate::records::by_ids(&tx, account, &ids)?;
+    Ok(mail_api::MessageSelection { revision, messages })
+}
+
 pub(super) fn page(
     store: &SqliteStore,
     id: &str,
