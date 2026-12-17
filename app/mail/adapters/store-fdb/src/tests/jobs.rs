@@ -40,6 +40,44 @@ fn live_queue_is_atomic_fenced_and_recoverable() {
     assert!(db.claim(100).unwrap().is_empty());
 }
 
+#[test]
+#[cfg_attr(feature = "fdb", ignore = "requires a live cluster")]
+fn live_crashed_local_worker_leaves_time_to_replay_after_failover() {
+    let (db, _) = fixture();
+    let target = DeliveryTarget {
+        account: "a".into(),
+        address: "alice@example.org".into(),
+    };
+    db.enqueue("", &[target], RAW).unwrap();
+    let (start, first) = db
+        .run(|tx| Ok((tx.now, tx.claim(false, 1)?.pop().unwrap())))
+        .unwrap();
+    let lease = |job: crate::queue::Job| mail_api::DeliveryLease {
+        message: job.message,
+        account: job.account,
+        epoch: job.epoch,
+        attempt: job.attempt,
+    };
+    let stale = lease(first);
+    let next = db
+        .run(|tx| {
+            tx.now = start + 59;
+            assert!(tx.claim(false, 1)?.is_empty());
+            tx.now = start + 60;
+            Ok(tx.claim(false, 1)?.pop())
+        })
+        .unwrap()
+        .expect("a replacement needs the remaining minute for replay");
+    let current = lease(next);
+    assert_eq!(current.delivery_id(), stale.delivery_id());
+    assert!(current.epoch > stale.epoch);
+    assert!(matches!(db.queued_message(&stale), Err(Error::Conflict)));
+    assert_eq!(db.finish(&stale, Ok(())), Err(Error::Conflict));
+    assert_eq!(db.queued_message(&current).unwrap().raw, RAW);
+    db.finish(&current, Ok(())).unwrap();
+    assert!(db.claim(1).unwrap().is_empty());
+}
+
 fn acceptance() -> SubmissionAcceptance {
     let address = |email: &str| EnvelopeAddress {
         email: email.into(),
@@ -91,6 +129,12 @@ fn live_local_and_remote_are_accepted_together_and_cancel_is_fenced() {
     let outbound = db.claim_outbound(1).unwrap().pop().unwrap();
     assert_eq!(db.outbound_message(&outbound).unwrap().raw, RAW);
     db.renew_outbound(&outbound).unwrap();
+    db.run(|tx| {
+        tx.now += 60;
+        assert!(tx.claim(true, 1)?.is_empty());
+        Ok(())
+    })
+    .unwrap();
     assert!(matches!(
         db.cancel_submission("a", 3, id),
         Err(SubmissionFailure::CannotUnsend)

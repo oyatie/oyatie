@@ -8,6 +8,10 @@ use mail_kernel::{Error, valid_address};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+// A local replay uses the same mailbox receipt. Leave half the regional
+// recovery budget for that replay if the original worker disappeared.
+const LOCAL_DELIVERY_LEASE_SECS: i64 = 60;
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Job {
     pub message: String,
@@ -246,7 +250,12 @@ impl Tx<'_> {
             job.attempt = job.attempt.checked_add(1).ok_or(Error::OverQuota)?;
             job.epoch = job.epoch.checked_add(1).ok_or(Error::OverQuota)?;
             job.claimed = true;
-            job.due = self.now + mail_api::QUEUE_LEASE_SECS;
+            job.due = self.now
+                + if remote {
+                    mail_api::QUEUE_LEASE_SECS
+                } else {
+                    LOCAL_DELIVERY_LEASE_SECS
+                };
             job.schedule(self)?;
             if job.owner.is_some() {
                 self.set(&self.root.clone().tag(b'L').part(&msg), &true)?;
