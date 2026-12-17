@@ -13,9 +13,9 @@ mod history;
 mod mutation;
 mod outbound;
 mod queue;
-mod recent;
 mod records;
 mod schema;
+mod selection;
 mod submission;
 mod submission_history;
 mod submission_query;
@@ -181,29 +181,13 @@ impl MetadataStore for SqliteStore {
         position: i64,
         limit: usize,
     ) -> Result<mail_api::MessagePage, Error> {
-        recent::page(self, id, position, limit)
+        selection::page(self, id, position, limit)
     }
     fn push_state(&self, id: &str) -> Result<mail_api::PushState, Error> {
-        recent::state(self, id)
+        selection::state(self, id)
     }
     fn messages(&self, account: &str, ids: &[String]) -> Result<mail_api::MessageSelection, Error> {
-        if ids.len() > 256 {
-            return Err(Error::OverQuota);
-        }
-        let mut db = self.connection.lock().map_err(|_| Error::Unavailable)?;
-        let tx = db.transaction().map_err(storage)?;
-        let revision: u64 = tx
-            .query_row(
-                "SELECT revision FROM accounts WHERE id=?1",
-                [account],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(storage)?
-            .ok_or(Error::NotFound)?;
-        let ids = ids.iter().map(String::as_str).collect();
-        let messages = records::by_ids(&tx, account, &ids)?;
-        Ok(mail_api::MessageSelection { revision, messages })
+        selection::messages(self, account, ids)
     }
     fn mailbox_uids(&self, account: &str, mailbox: &str) -> Result<MailboxSelection, Error> {
         let mut db = self.connection.lock().map_err(|_| Error::Unavailable)?;
