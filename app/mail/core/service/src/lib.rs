@@ -95,6 +95,10 @@ impl MailService {
         self.identity.authenticate(token)
     }
 
+    pub fn folders(&self, token: &str, id: &str) -> Result<Account, Error> {
+        self.authorize(token, id, Action::Read)?;
+        self.store.folders(id)
+    }
     pub fn read(&self, token: &str, id: &str) -> Result<Account, Error> {
         self.authorize(token, id, Action::Read)?;
         self.store.account(id)

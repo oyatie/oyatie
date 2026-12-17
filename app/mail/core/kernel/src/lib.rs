@@ -88,6 +88,7 @@ pub struct Account {
     pub messages: Vec<Message>,
 }
 
+#[derive(Clone)]
 pub enum Command {
     SetIdentity {
         settings: IdentitySettings,

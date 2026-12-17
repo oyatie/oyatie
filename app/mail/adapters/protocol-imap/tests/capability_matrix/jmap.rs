@@ -36,16 +36,19 @@ pub const JMAP_ACCOUNT_CAPABILITIES: &[&str] = &[
     "urn:ietf:params:jmap:submission",
     "urn:ietf:params:jmap:vacationresponse",
 ];
-/// Session URLs. `eventSourceUrl` stays: RFC 8620 §2 requires the member and
-/// the pinned core suite (`core/session-event-source-url`) asserts it, while
-/// no test proves an EventSource route (none exists yet).
 pub const JMAP_URLS: &[Row] = &[
     row!("apiUrl", [("stalwart.rs", "upstream_jmap_compliance")]),
     row!("downloadUrl", [("stalwart.rs", "upstream_jmap_compliance")]),
     row!("uploadUrl", [("stalwart.rs", "upstream_jmap_compliance")]),
     row!(
         "eventSourceUrl",
-        [("stalwart.rs", "upstream_jmap_compliance")]
+        [
+            ("stalwart.rs", "upstream_jmap_compliance"),
+            (
+                "jmap_events.rs",
+                "event_stream_tracks_filtered_state_and_resumes"
+            )
+        ]
     ),
 ];
 /// `emailQuerySortOptions` proven by the pinned Email/query suite.

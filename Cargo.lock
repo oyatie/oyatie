@@ -2643,7 +2643,9 @@ dependencies = [
  "foundry-records-draft",
  "foundry-store-access",
  "foundry-store-local-draft",
+ "mail-api",
  "rusqlite",
+ "sha2",
 ]
 
 [[package]]
@@ -6345,6 +6347,7 @@ dependencies = [
  "mail-service",
  "mail-smtp-relay",
  "mail-sqlite-store",
+ "mail-store-fdb",
  "rcgen",
  "reqwest 0.13.4",
  "rusqlite",
@@ -6421,6 +6424,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64",
+ "futures-util",
  "http-body-util",
  "mail-api",
  "mail-auth",
@@ -6483,7 +6487,17 @@ dependencies = [
 name = "mail-store-fdb"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
+ "mail-api",
+ "mail-builder",
  "mail-kernel",
+ "mail-parser",
+ "mail-sqlite-store",
+ "reqwest 0.13.4",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
 ]
 
 [[package]]

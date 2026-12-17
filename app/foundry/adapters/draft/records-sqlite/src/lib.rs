@@ -8,6 +8,9 @@
 #![forbid(unsafe_code)]
 
 use foundry_store_local_draft::{LocalStoreGuard, StoreOpen};
+mod mail;
+pub use mail::consume_mail;
+
 use std::path::Path;
 
 use foundry_records_draft::{ActionEnvelope, Receipt, RecordsLog, RecordsLogError, SealedEnvelope};

@@ -52,7 +52,7 @@ pub(super) async fn upload(
             let principal = state
                 .service
                 .principal(&token)
-                .map_err(|_| StatusCode::UNAUTHORIZED)?;
+                .map_err(super::authentication_error)?;
             state
                 .service
                 .authorize(&token, &target, mail_api::Action::Write)
@@ -122,8 +122,8 @@ fn download_response(
     name: String,
     query: HashMap<String, String>,
 ) -> Response {
-    if state.service.principal(token).is_err() {
-        return StatusCode::UNAUTHORIZED.into_response();
+    if let Err(error) = state.service.principal(token) {
+        return super::authentication_error(error).into_response();
     }
     let typ = query
         .get("type")

@@ -10,6 +10,7 @@ publish = false
 upstream-tests = []
 
 [dependencies]
+futures-util = "0.3"
 base64 = "=0.22.1"
 mail-kernel = { path = "../../core/kernel" }
 mail-service = { path = "../../core/service" }

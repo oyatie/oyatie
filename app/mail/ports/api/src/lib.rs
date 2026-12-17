@@ -1,11 +1,14 @@
 #![forbid(unsafe_code)]
 
-use mail_kernel::{Account, Command, Error, HistoryEntry};
+pub use mail_kernel::Error;
+use mail_kernel::{Account, Command, HistoryEntry};
 mod blob_store;
 mod change_feed;
 mod lease;
 mod queue;
+mod replica;
 pub mod retry;
+pub use replica::ObjectReplica;
 mod submission;
 mod submission_store;
 pub use blob_store::{BlobStore, COMMAND_RESERVATION_SECS, UPLOAD_RESERVATION_SECS};
@@ -124,10 +127,69 @@ pub trait Policy: Send + Sync {
     ) -> Result<(), Error>;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PushState {
+    pub revision: u64,
+    pub identity: u64,
+    pub vacation: u64,
+    pub submission: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessagePage {
+    pub revision: u64,
+    pub position: usize,
+    pub total: usize,
+    pub ids: Vec<String>,
+}
+
+impl MessagePage {
+    pub fn offset(total: usize, position: i64) -> usize {
+        if position < 0 {
+            total.saturating_sub(position.unsigned_abs() as usize)
+        } else {
+            total.min(position as usize)
+        }
+    }
+}
+
 /// Account, mailbox and message records with per-account revisions. The
 /// kernel owns every rule; the adapter loads the bounded working set a batch
 /// needs, persists its effects in one transaction and allocates under them.
 pub trait MetadataStore: Send + Sync {
+    /// Durable state for event streams in one snapshot, without projecting messages.
+    fn push_state(&self, _id: &str) -> Result<PushState, Error> {
+        Err(Error::Unavailable)
+    }
+    fn folders(&self, id: &str) -> Result<Account, Error> {
+        let mut header = self.account(id)?;
+        header.messages.clear();
+        Ok(header)
+    }
+    /// Newest first, then lexical message id. The page and total share a read version.
+    fn recent(&self, id: &str, position: i64, limit: usize) -> Result<MessagePage, Error> {
+        if limit > 256 {
+            return Err(Error::OverQuota);
+        }
+        let mut a = self.account(id)?;
+        a.messages
+            .sort_by(|x, y| y.received_at.cmp(&x.received_at).then(x.id.cmp(&y.id)));
+        let total = a.messages.len();
+        let position = MessagePage::offset(total, position);
+        let ids = a
+            .messages
+            .into_iter()
+            .skip(position)
+            .take(limit)
+            .map(|m| m.id)
+            .collect();
+        Ok(MessagePage {
+            revision: a.revision,
+            position,
+            total,
+            ids,
+        })
+    }
     fn account_info(&self, id: &str) -> Result<AccountInfo, Error>;
     /// Full projection: account, mailbox and every message record. Bodies are
     /// fetched independently through `blob`.

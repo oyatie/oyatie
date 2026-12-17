@@ -56,6 +56,8 @@ unsafe extern "C" {
     pub fn fdb_transaction_set(tr: *mut FDBTransaction, key: *const u8, key_length: c_int, value: *const u8, value_length: c_int);
     pub fn fdb_transaction_clear(tr: *mut FDBTransaction, key: *const u8, key_length: c_int);
     pub fn fdb_transaction_clear_range(tr: *mut FDBTransaction, begin_key: *const u8, begin_key_length: c_int, end_key: *const u8, end_key_length: c_int);
+    pub fn fdb_transaction_set_option(tr: *mut FDBTransaction, option: c_int, value: *const u8, value_length: c_int) -> FdbError;
+    pub fn fdb_transaction_on_error(tr: *mut FDBTransaction, error: FdbError) -> *mut FDBFuture;
     pub fn fdb_transaction_commit(tr: *mut FDBTransaction) -> *mut FDBFuture;
     pub fn fdb_transaction_get_committed_version(tr: *mut FDBTransaction, out_version: *mut i64) -> FdbError;
 
