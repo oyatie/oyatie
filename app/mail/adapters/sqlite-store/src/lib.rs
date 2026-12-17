@@ -13,6 +13,7 @@ mod history;
 mod mutation;
 mod outbound;
 mod queue;
+mod recent;
 mod records;
 mod schema;
 mod submission;
@@ -169,6 +170,22 @@ fn storage(error: rusqlite::Error) -> Error {
 }
 
 impl MetadataStore for SqliteStore {
+    fn folders(&self, id: &str) -> Result<Account, Error> {
+        let mut db = self.connection.lock().map_err(|_| Error::Unavailable)?;
+        let tx = db.transaction().map_err(storage)?;
+        records::header(&tx, id)
+    }
+    fn recent(
+        &self,
+        id: &str,
+        position: i64,
+        limit: usize,
+    ) -> Result<mail_api::MessagePage, Error> {
+        recent::page(self, id, position, limit)
+    }
+    fn push_state(&self, id: &str) -> Result<mail_api::PushState, Error> {
+        recent::state(self, id)
+    }
     fn messages(&self, account: &str, ids: &[String]) -> Result<mail_api::MessageSelection, Error> {
         if ids.len() > 256 {
             return Err(Error::OverQuota);

@@ -24,6 +24,7 @@ rust_binary(
     deps = [
         "//app/mail/ports/api:mail-api",
         "//app/mail/adapters/smtp-relay:mail-smtp-relay",
+        "//app/mail/adapters/store-fdb:mail-store-fdb",
         "//app/mail/core/kernel:mail-kernel",
         "//app/mail/core/service:mail-service",
         "//app/mail/adapters/sqlite-store:mail-sqlite-store",
@@ -45,6 +46,7 @@ rust_test(
     deps = [
         "//app/mail/ports/api:mail-api",
         "//app/mail/adapters/smtp-relay:mail-smtp-relay",
+        "//app/mail/adapters/store-fdb:mail-store-fdb",
         "//app/mail/core/kernel:mail-kernel",
         "//app/mail/core/service:mail-service",
         "//app/mail/adapters/sqlite-store:mail-sqlite-store",

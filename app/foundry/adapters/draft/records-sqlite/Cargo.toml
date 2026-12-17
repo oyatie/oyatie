@@ -9,6 +9,8 @@ license = "Apache-2.0"
 [dependencies]
 foundry-store-access = { path = "../../../ports/store-access" }
 foundry-store-local-draft = { path = "../store-local" }
+mail-api = { path = "../../../../mail/ports/api" }
+sha2.workspace = true
 foundry-records-draft = { path = "../../../ports/draft/records" }
 rusqlite = { workspace = true }
 

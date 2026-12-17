@@ -128,7 +128,25 @@ pub(super) fn method(
         return Err("unknownMethod");
     }
     let id = args["accountId"].as_str().ok_or("invalidArguments")?;
-    let account = service.read(token, id).map_err(|e| {
+    if name == "Email/query"
+        && let Some(result) = super::query::recent(service, token, id, args)?
+    {
+        return Ok(result);
+    }
+    let account = if matches!(
+        name,
+        "Mailbox/query"
+            | "Mailbox/queryChanges"
+            | "Mailbox/changes"
+            | "Identity/get"
+            | "Identity/changes"
+            | "Identity/set"
+    ) {
+        service.folders(token, id)
+    } else {
+        service.read(token, id)
+    }
+    .map_err(|e| {
         if e == Error::Unavailable {
             "serverFail"
         } else {

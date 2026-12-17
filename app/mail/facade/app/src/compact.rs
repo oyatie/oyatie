@@ -6,17 +6,37 @@ use mail_sqlite_store::SqliteStore;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::oneshot;
 
-pub(super) async fn run(store: Arc<SqliteStore>, mut stop: oneshot::Receiver<()>) {
+pub(super) trait Accounts: mail_api::Store {
+    fn consumers(&self) -> &[mail_api::Consumer];
+    fn account_ids(&self) -> Result<Vec<String>, mail_kernel::Error>;
+}
+
+macro_rules! accounts {
+    ($store:ty) => {
+        impl Accounts for $store {
+            fn consumers(&self) -> &[mail_api::Consumer] {
+                self.consumers()
+            }
+            fn account_ids(&self) -> Result<Vec<String>, mail_kernel::Error> {
+                self.account_ids()
+            }
+        }
+    };
+}
+accounts!(SqliteStore);
+accounts!(mail_store_fdb::FdbStore);
+
+pub(super) async fn run(store: Arc<dyn Accounts>, mut stop: oneshot::Receiver<()>) {
     loop {
         let db = store.clone();
-        if let Err(error) = tokio::task::spawn_blocking(move || pass(&db)).await {
+        if let Err(error) = tokio::task::spawn_blocking(move || pass(db.as_ref())).await {
             eprintln!("mail-app: compaction unavailable: {error:?}");
         }
         tokio::select! { _ = &mut stop => return, _ = tokio::time::sleep(Duration::from_secs(3600)) => {} }
     }
 }
 
-fn pass(store: &SqliteStore) {
+fn pass(store: &dyn Accounts) {
     let now = mail_api::Clock.now_secs();
     let enabled = store.consumers();
     let accounts = match store.account_ids() {

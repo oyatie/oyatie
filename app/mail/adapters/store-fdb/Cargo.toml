@@ -17,7 +17,19 @@ client_api_version = 730
 fdb = []
 
 [dependencies]
+mail-api = { path = "../../ports/api" }
+aws-lc-rs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+reqwest.workspace = true
+time.workspace = true
+mail-builder = { version = "=1.0.0", default-features = false }
+mail-parser = { version = "=0.11.9", features = ["full_encoding"] }
 mail-kernel = { path = "../../core/kernel" }
+
+[dev-dependencies]
+mail-sqlite-store = { path = "../sqlite-store", features = ["contract"] }
 
 [lints]
 workspace = true

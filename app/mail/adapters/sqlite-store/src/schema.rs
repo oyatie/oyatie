@@ -38,6 +38,7 @@ pub(crate) const DDL: &str = "
         email_identity TEXT, thread_identity TEXT, size INTEGER NOT NULL,
         received_at INTEGER NOT NULL, keywords TEXT NOT NULL DEFAULT '',
         PRIMARY KEY(account,id));
+    CREATE INDEX IF NOT EXISTS message_recent ON messages(account,received_at DESC,id);
     CREATE INDEX IF NOT EXISTS message_threads ON messages(account,thread);
     CREATE TABLE IF NOT EXISTS message_mailboxes (
         account TEXT NOT NULL, mailbox TEXT NOT NULL, uid INTEGER NOT NULL, message TEXT NOT NULL,

@@ -30,6 +30,26 @@ impl Transaction {
         self.raw.as_ptr()
     }
 
+    pub fn timeout_millis(&self, value: i64) -> Result<(), FdbError> {
+        const TIMEOUT: c_int = 500;
+        let bytes = value.to_le_bytes();
+        unsafe {
+            check(sys::fdb_transaction_set_option(
+                self.ptr(),
+                TIMEOUT,
+                bytes.as_ptr(),
+                8,
+            ))
+        }
+    }
+
+    pub fn on_error(&self, error: FdbError) -> FdbFuture {
+        FdbFuture::from_raw(
+            unsafe { sys::fdb_transaction_on_error(self.ptr(), error.code()) },
+            Kind::Void,
+        )
+    }
+
     pub fn get_read_version(&self) -> FdbFuture {
         FdbFuture::from_raw(
             unsafe { sys::fdb_transaction_get_read_version(self.ptr()) },
