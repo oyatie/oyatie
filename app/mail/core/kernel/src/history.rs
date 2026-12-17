@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 /// One row of `history/{revision}`. `Added`/`Removed` describe a link between
 /// a message record and a mailbox; the transaction that removes the last link
 /// deletes the record and emits only `Removed`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HistoryEntry {
     Added {
         id: String,

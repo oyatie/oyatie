@@ -108,3 +108,123 @@ fn a_deduplicated_append_survives_reopen_with_the_original_receipt() {
     );
     assert_eq!(fixture.log().head("ten_a").unwrap(), 1);
 }
+
+use foundry_records_sqlite_draft::consume_mail;
+use mail_api::{
+    AuditRow, ChangeFeed, Consumer, Cursor, Dirty, Error, FeedRead, HistoryPage, Resume,
+};
+use std::sync::Mutex;
+
+#[derive(Default)]
+struct Feed {
+    cursor: Mutex<usize>,
+    fault: Mutex<bool>,
+    poisoned: Mutex<bool>,
+}
+
+impl ChangeFeed for Feed {
+    fn dirty(
+        &self,
+        c: Consumer,
+        _: &mut Resume,
+        _: i64,
+        _: usize,
+        limit: usize,
+    ) -> Result<Vec<Dirty>, Error> {
+        assert_eq!(c, Consumer::FoundryRecords);
+        Ok(["one", "two"]
+            .into_iter()
+            .enumerate()
+            .skip(*self.cursor.lock().unwrap())
+            .take(limit)
+            .map(|(n, t)| Dirty {
+                account: format!("account-{n}"),
+                tenant: t.into(),
+                not_before: 0,
+            })
+            .collect())
+    }
+    fn changes(&self, _: Consumer, _: &str, _: usize) -> Result<FeedRead, Error> {
+        Ok(FeedRead::Changes {
+            cursor: Cursor(1),
+            page: HistoryPage {
+                since: 1,
+                revision: 1,
+                ..HistoryPage::default()
+            },
+        })
+    }
+    fn acknowledge(
+        &self,
+        c: Consumer,
+        id: &str,
+        revision: u64,
+        _: i64,
+        _: i64,
+    ) -> Result<(), Error> {
+        assert_eq!(c, Consumer::FoundryRecords);
+        assert_eq!(revision, 1);
+        let mut cursor = self.cursor.lock().unwrap();
+        assert_eq!(id, format!("account-{}", *cursor));
+        if std::mem::take(&mut *self.fault.lock().unwrap()) {
+            return Err(Error::Unavailable);
+        }
+        *cursor += 1;
+        Ok(())
+    }
+    fn poison(&self, _: Consumer, _: &str, _: &str) -> Result<(), Error> {
+        *self.poisoned.lock().unwrap() = true;
+        Ok(())
+    }
+    fn poisoned(&self, _: Consumer) -> Result<Vec<(Dirty, String)>, Error> {
+        unreachable!()
+    }
+    fn cursors(&self, _: &str, _: &[Consumer]) -> Result<Vec<(Consumer, u64)>, Error> {
+        unreachable!()
+    }
+    fn reconcile(&self, _: Consumer, _: &str, _: &str) -> Result<u64, Error> {
+        unreachable!()
+    }
+    fn dead_letter(&self, _: Consumer, _: &str, _: u64, _: &str, _: &str) -> Result<(), Error> {
+        unreachable!()
+    }
+    fn retire_cursor(&self, _: Consumer, _: Option<&str>, _: &str, _: &str) -> Result<u64, Error> {
+        unreachable!()
+    }
+    fn audit(&self, _: usize) -> Result<Vec<AuditRow>, Error> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn lost_mail_ack_replays_into_a_durable_tenant_stream() {
+    let source = Feed::default();
+    *source.fault.lock().unwrap() = true;
+    let mut fixture = SqliteFixture::new("mail-ack");
+    let mut resume = Resume::default();
+    assert_eq!(
+        consume_mail(&source, fixture.log(), &mut resume, 2),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(*source.cursor.lock().unwrap(), 0);
+    assert!(fixture.reopen());
+    assert_eq!(fixture.log().head("one").unwrap(), 1);
+    assert_eq!(consume_mail(&source, fixture.log(), &mut resume, 1), Ok(1));
+    assert_eq!(consume_mail(&source, fixture.log(), &mut resume, 2), Ok(1));
+    assert_eq!(consume_mail(&source, fixture.log(), &mut resume, 2), Ok(0));
+    assert!(fixture.reopen());
+    assert_eq!(fixture.log().head("one").unwrap(), 1);
+    assert_eq!(fixture.log().head("two").unwrap(), 1);
+    let mut event = fixture.log().replay("one", 1).unwrap().remove(0).envelope;
+    assert_eq!(event.payload, 1u64.to_be_bytes());
+    event.payload.clear();
+    let mut corrupt = SqliteFixture::new("mail-conflict");
+    corrupt.log().append(event).unwrap();
+    let replay = Feed::default();
+    assert_eq!(
+        consume_mail(&replay, corrupt.log(), &mut resume, 1),
+        Err(Error::Conflict)
+    );
+    assert!(*replay.poisoned.lock().unwrap());
+    assert_eq!(*replay.cursor.lock().unwrap(), 0);
+}

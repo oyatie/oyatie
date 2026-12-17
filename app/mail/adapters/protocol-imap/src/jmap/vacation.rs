@@ -12,7 +12,7 @@ pub(super) fn method(
     budget: &Budget,
 ) -> Result<Value, &'static str> {
     let id = args["accountId"].as_str().ok_or("invalidArguments")?;
-    let account = service.read(token, id).map_err(|error| {
+    let account = service.folders(token, id).map_err(|error| {
         if error == Error::Unavailable {
             "serverFail"
         } else {

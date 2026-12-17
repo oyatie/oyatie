@@ -15,6 +15,7 @@ use std::sync::Arc;
 struct Jmap {
     service: Arc<MailService>,
     base: String,
+    streams: Arc<slots::Slots<4>>,
     uploads: Arc<slots::Slots<1>>,
     requests: Arc<slots::Slots<4>>,
     workers: Arc<tokio::sync::Semaphore>,
@@ -24,6 +25,7 @@ pub fn jmap_router(service: Arc<MailService>, base: String) -> Router {
     Router::new()
         .route("/.well-known/jmap", get(session))
         .route("/jmap", post(request))
+        .route("/events", get(events::connect))
         .route("/download/{account}/{blob}/{name}", get(blob::download))
         .layer(DefaultBodyLimit::max(MAX_REQUEST))
         .route(
@@ -33,6 +35,7 @@ pub fn jmap_router(service: Arc<MailService>, base: String) -> Router {
         .with_state(Jmap {
             service,
             base,
+            streams: Arc::default(),
             uploads: Arc::default(),
             requests: Arc::default(),
             workers: Arc::new(tokio::sync::Semaphore::new(128)),
@@ -45,6 +48,23 @@ fn token(headers: &HeaderMap) -> Result<&str, StatusCode> {
         .and_then(|h| h.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         .ok_or(StatusCode::UNAUTHORIZED)
+}
+
+fn authentication_error(error: mail_kernel::Error) -> StatusCode {
+    access_error(error, StatusCode::UNAUTHORIZED)
+}
+
+fn authorization_error(error: mail_kernel::Error) -> StatusCode {
+    access_error(error, StatusCode::FORBIDDEN)
+}
+
+fn access_error(error: mail_kernel::Error, denied: StatusCode) -> StatusCode {
+    match error {
+        mail_kernel::Error::Busy | mail_kernel::Error::Unavailable => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+        _ => denied,
+    }
 }
 
 async fn session(State(state): State<Jmap>, headers: HeaderMap) -> Result<Json<Value>, StatusCode> {
@@ -73,7 +93,7 @@ async fn request(State(state): State<Jmap>, request: Request) -> Response {
             let principal = state
                 .service
                 .principal(&token)
-                .map_err(|_| StatusCode::UNAUTHORIZED)?;
+                .map_err(authentication_error)?;
             let permit = state.requests.acquire(&principal)?;
             Ok((token, permit))
         })
@@ -127,6 +147,7 @@ mod changes;
 mod compose;
 mod copy;
 mod email;
+mod events;
 mod filter;
 mod filter_message;
 mod headers;

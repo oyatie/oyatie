@@ -48,7 +48,7 @@ rust_library(
     crate = "mail_protocol_imap",
     crate_root = "src/lib.rs",
     visibility = ["PUBLIC"],
-    deps = [_KERNEL, _SERVICE, _API, "third-party//:base64", "third-party//:axum", "third-party//:tokio", "third-party//:serde_json", "third-party//:sha2", "third-party//mail:mail-parser", "third-party//mail:mail-builder", "third-party//mail/auth:mail-auth", "third-party//mail:unicode-normalization", "third-party//mail:unicode-case-mapping"],
+    deps = ["third-party//:futures-util", _KERNEL, _SERVICE, _API, "third-party//:base64", "third-party//:axum", "third-party//:tokio", "third-party//:serde_json", "third-party//:sha2", "third-party//mail:mail-parser", "third-party//mail:mail-builder", "third-party//mail/auth:mail-auth", "third-party//mail:unicode-normalization", "third-party//mail:unicode-case-mapping"],
 )
 rust_test(
     name = "mail-protocol-unittest",
@@ -56,7 +56,7 @@ rust_test(
     crate = "mail_protocol_imap",
     crate_root = "src/lib.rs",
     visibility = ["PUBLIC"],
-    deps = [_KERNEL, _SERVICE, _API, _STORE, "third-party//:base64", "third-party//:axum", "third-party//:tokio", "third-party//:serde_json", "third-party//:sha2", "third-party//mail:mail-parser", "third-party//mail:mail-builder", "third-party//mail/auth:mail-auth", "third-party//mail:unicode-normalization", "third-party//mail:unicode-case-mapping", "third-party//:tower", "third-party//:http-body-util"],
+    deps = ["third-party//:futures-util", _KERNEL, _SERVICE, _API, _STORE, "third-party//:base64", "third-party//:axum", "third-party//:tokio", "third-party//:serde_json", "third-party//:sha2", "third-party//mail:mail-parser", "third-party//mail:mail-builder", "third-party//mail/auth:mail-auth", "third-party//mail:unicode-normalization", "third-party//mail:unicode-case-mapping", "third-party//:tower", "third-party//:http-body-util"],
 )
 
 rust_test(
@@ -129,6 +129,15 @@ rust_test(
     crate_root = "tests/jmap_profile_review.rs",
     visibility = ["PUBLIC"],
     deps = _MAIL + _HTTP + _SHA,
+)
+
+rust_test(
+    name = "mail-protocol-jmap-events",
+    srcs = ["tests/jmap_events.rs"],
+    crate = "jmap_events",
+    crate_root = "tests/jmap_events.rs",
+    visibility = ["PUBLIC"],
+    deps = _MAIL + _HTTP,
 )
 
 rust_test(
@@ -232,7 +241,7 @@ _ORACLES = [
 # with include_str! so every row names a test function that exists.
 rust_test(
     name = "mail-protocol-capability-matrix",
-    srcs = ["tests/capability_matrix.rs", "tests/capability_matrix/rows.rs", "tests/capability_matrix/imap_modes.rs", "tests/capability_matrix/jmap.rs", "tests/stalwart/core_tests.rs", "tests/stalwart/condstore.rs", "tests/stalwart/thread.rs", "tests/stalwart/search.rs", "tests/stalwart/uidonly_runtime.rs", "tests/stalwart.rs", "tests/imap_uidonly.rs", "tests/imap_objectid.rs", "tests/imap_structure_stalwart.rs", "tests/jmap_query_stalwart.rs", "tests/submission_stalwart.rs", "tests/jmap_vacation_stalwart.rs", "tests/wire.rs", "tests/wire/object_mailboxes.rs", "tests/wire/mailbox_encoding.rs", "tests/wire/fetch_extensions.rs", "tests/wire/sort.rs", "tests/wire/idle.rs", "tests/wire/literals.rs", "tests/wire/session.rs", "tests/wire/multiappend.rs", "tests/wire/thread.rs", "tests/wire/authenticate.rs", "tests/wire/starttls.rs"],
+    srcs = ["tests/jmap_events.rs", "tests/capability_matrix.rs", "tests/capability_matrix/rows.rs", "tests/capability_matrix/imap_modes.rs", "tests/capability_matrix/jmap.rs", "tests/stalwart/core_tests.rs", "tests/stalwart/condstore.rs", "tests/stalwart/thread.rs", "tests/stalwart/search.rs", "tests/stalwart/uidonly_runtime.rs", "tests/stalwart.rs", "tests/imap_uidonly.rs", "tests/imap_objectid.rs", "tests/imap_structure_stalwart.rs", "tests/jmap_query_stalwart.rs", "tests/submission_stalwart.rs", "tests/jmap_vacation_stalwart.rs", "tests/wire.rs", "tests/wire/object_mailboxes.rs", "tests/wire/mailbox_encoding.rs", "tests/wire/fetch_extensions.rs", "tests/wire/sort.rs", "tests/wire/idle.rs", "tests/wire/literals.rs", "tests/wire/session.rs", "tests/wire/multiappend.rs", "tests/wire/thread.rs", "tests/wire/authenticate.rs", "tests/wire/starttls.rs"],
     crate = "capability_matrix",
     crate_root = "tests/capability_matrix.rs",
     visibility = ["PUBLIC"],

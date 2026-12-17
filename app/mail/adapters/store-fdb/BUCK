@@ -2,13 +2,26 @@
 # is expressed for Buck as `rustc_flags = ["--cfg=feature=\"fdb\""]` on a
 # target that also links libfdb_c; that target lands with the lane that can
 # provide the library, not here.
+_DEPS = [
+    "//app/mail/core/kernel:mail-kernel",
+    "//app/mail/ports/api:mail-api",
+    "third-party//:aws-lc-rs",
+    "third-party//:serde",
+    "third-party//:serde_json",
+    "third-party//:sha2",
+    "third-party//:reqwest",
+    "third-party//:time",
+    "third-party//mail:mail-builder",
+    "third-party//mail:mail-parser",
+]
+
 rust_library(
     name = "mail-store-fdb",
     srcs = glob(["src/**/*.rs"]),
     crate = "mail_store_fdb",
     crate_root = "src/lib.rs",
     visibility = ["PUBLIC"],
-    deps = ["//app/mail/core/kernel:mail-kernel"],
+    deps = _DEPS,
 )
 
 rust_test(
@@ -17,5 +30,5 @@ rust_test(
     crate = "mail_store_fdb",
     crate_root = "src/lib.rs",
     visibility = ["PUBLIC"],
-    deps = ["//app/mail/core/kernel:mail-kernel"],
+    deps = _DEPS + ["//app/mail/adapters/sqlite-store:mail-sqlite-store-contract"],
 )

@@ -36,6 +36,10 @@ impl Key {
         self
     }
 
+    pub(crate) fn part(self, value: &str) -> Self {
+        self.u64(value.len() as u64).raw(value.as_bytes())
+    }
+
     pub fn u32(mut self, value: u32) -> Self {
         self.0.extend_from_slice(&value.to_be_bytes());
         self

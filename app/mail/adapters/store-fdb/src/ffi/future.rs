@@ -200,7 +200,7 @@ impl Ready {
                 usize::try_from(count).unwrap_or(0)
             };
             let pairs = (0..count)
-                .map(|i| *array.add(i))
+                .map(|i| array.add(i).read_unaligned())
                 .map(|kv| (copy(kv.key, kv.key_length), copy(kv.value, kv.value_length)))
                 .collect();
             let more = more != 0;

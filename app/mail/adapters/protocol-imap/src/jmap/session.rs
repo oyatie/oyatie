@@ -34,11 +34,11 @@ pub(super) fn response(state: Jmap, token: &str) -> Result<Json<Value>, StatusCo
     let principal = state
         .service
         .principal(token)
-        .map_err(|_| StatusCode::UNAUTHORIZED)?;
+        .map_err(super::authentication_error)?;
     let account = state
         .service
         .authorize(token, &principal.account, mail_api::Action::Read)
-        .map_err(|_| StatusCode::FORBIDDEN)?;
+        .map_err(super::authorization_error)?;
     let write = super::mailbox::writable(&state.service, token, &account.id)
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let mut session = json!({
@@ -48,9 +48,6 @@ pub(super) fn response(state: Jmap, token: &str) -> Result<Json<Value>, StatusCo
         "apiUrl":format!("{}/jmap",state.base),
         "downloadUrl":format!("{}/download/{{accountId}}/{{blobId}}/{{name}}?type={{type}}",state.base),
         "uploadUrl":format!("{}/upload/{{accountId}}",state.base),
-        // RFC 8620 §2 makes eventSourceUrl a required Session member (the
-        // pinned core suite asserts it); no route serves it until EventSource
-        // lands.
         "eventSourceUrl":format!("{}/events?types={{types}}&closeafter={{closeafter}}&ping={{ping}}",state.base)
     });
     // §2: the state changes exactly when the object does — accounts,
