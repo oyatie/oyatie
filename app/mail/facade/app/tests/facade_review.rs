@@ -35,6 +35,7 @@ impl Fixture {
             .unwrap();
         let mut command = Command::new(binary);
         command
+            .stdin(Stdio::null())
             .arg("serve")
             .arg(self.root.path().join("mail.db"))
             .arg(&self.cert)
@@ -80,12 +81,13 @@ fn launch(mut command: Command) -> (Server, Vec<String>) {
     let mut server = Server(command.spawn().unwrap());
     let stderr = server.0.stderr.take().unwrap();
     let (send, receive) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let startup = std::thread::spawn(move || {
         let mut line = String::new();
         BufReader::new(stderr).read_line(&mut line).unwrap();
         let _ = send.send(line);
     });
     let line = receive.recv_timeout(Duration::from_secs(10)).unwrap();
+    startup.join().unwrap();
     assert!(line.starts_with("mail-app: SMTP "), "{line}");
     let endpoints = line.trim().split("; ").map(str::to_owned).collect();
     (server, endpoints)
@@ -186,6 +188,9 @@ fn pop_tls_admission_shares_mail_capacity_and_graceful_shutdown_drains_sessions(
     {
         assert!(
             Command::new("kill")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .args(["-TERM", &server.0.id().to_string()])
                 .status()
                 .unwrap()

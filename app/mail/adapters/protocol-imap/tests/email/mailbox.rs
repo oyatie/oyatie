@@ -198,3 +198,74 @@ async fn mailbox_thread_counts_distinguish_messages_and_unread_threads() {
     assert_eq!(updated, expected);
     assert_eq!(renamed["updatedProperties"], Value::Null);
 }
+
+#[tokio::test]
+async fn seen_change_reports_every_mailbox_with_new_counters() {
+    let db = Arc::new(SqliteStore::open(":memory:").unwrap());
+    db.provision(
+        Account::new("a", "t", "alice", "alice@example.org").unwrap(),
+        TOKEN,
+    )
+    .unwrap();
+    let app = mail_protocol_imap::jmap_router(
+        Arc::new(MailService {
+            outbound: None,
+            queue: db.clone(),
+            store: db.clone(),
+            identity: db.clone(),
+            policy: Arc::new(OwnerPolicy),
+        }),
+        "https://localhost".into(),
+    );
+    db.execute(
+        "a",
+        Precondition::Require(0),
+        vec![Command::CreateMailbox {
+            name: "Archive".into(),
+        }],
+    )
+    .unwrap();
+    let append = db
+        .append(
+            "a",
+            vec!["inbox".into(), "m1".into()],
+            b"Subject: flags\r\n\r\nbody",
+            vec![],
+            1,
+        )
+        .unwrap();
+    let added = db
+        .execute("a", Precondition::Require(1), vec![append])
+        .unwrap();
+    let query = call(&app, "Mailbox/query", json!({"accountId":"a"})).await;
+    db.execute(
+        "a",
+        Precondition::Require(added.revision),
+        vec![Command::Keywords {
+            id: added.ids[0].clone(),
+            keywords: vec!["$seen".into()],
+        }],
+    )
+    .unwrap();
+    let changes = call(
+        &app,
+        "Mailbox/changes",
+        json!({"accountId":"a","sinceState":added.revision.to_string()}),
+    )
+    .await;
+    assert_eq!(changes["updated"], json!(["inbox", "m1"]));
+    assert!(
+        changes["updatedProperties"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("unreadEmails"))
+    );
+    let delta = call(
+        &app,
+        "Mailbox/queryChanges",
+        json!({"accountId":"a","sinceQueryState":query["queryState"]}),
+    )
+    .await;
+    assert_eq!(delta["removed"], json!(["inbox", "m1"]));
+    assert_eq!(delta["added"].as_array().unwrap().len(), 2);
+}

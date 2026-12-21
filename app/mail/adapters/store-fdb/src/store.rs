@@ -1,5 +1,5 @@
 //! Store handle: a refusing shim without the `fdb` feature, a connected
-//! database handle with it. Port bindings land with the adapter proper.
+//! database handle with it.
 
 use std::path::PathBuf;
 
@@ -16,10 +16,13 @@ pub struct FdbConfig {
     pub cell: String,
 }
 
-/// Handle on one FoundationDB cell. Constructing it is the only operation the
-/// shim exposes; every port method arrives with the adapter.
+/// Handle on one FoundationDB cell.
 pub struct FdbStore {
-    config: FdbConfig,
+    pub(crate) config: FdbConfig,
+    pub(crate) enabled: Vec<mail_api::Consumer>,
+    pub(crate) replicas: Vec<crate::content::Replica>,
+    #[cfg(all(test, not(feature = "fdb")))]
+    pub(crate) memory: crate::tests::Memory,
     #[cfg(feature = "fdb")]
     database: crate::ffi::Database,
 }
@@ -36,9 +39,19 @@ impl FdbStore {
     /// process and opens the cluster named by `config.cluster_file`.
     #[cfg(feature = "fdb")]
     pub fn open(config: FdbConfig) -> Result<Self, Error> {
+        if !mail_kernel::valid_identifier(&config.cell)
+            || config.cluster_file.as_os_str().is_empty()
+        {
+            return Err(Error::Invalid);
+        }
         let database =
             crate::ffi::Database::open(&config.cluster_file).map_err(|_| Error::Unavailable)?;
-        Ok(Self { config, database })
+        Ok(Self {
+            config,
+            database,
+            enabled: Vec::new(),
+            replicas: Vec::new(),
+        })
     }
 
     /// `Some(reason)` when this build can never open a store.

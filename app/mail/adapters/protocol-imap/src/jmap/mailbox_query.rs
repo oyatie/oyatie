@@ -184,7 +184,8 @@ pub(super) fn changes(
         .map(|m| (m.id.clone(), m.clone()))
         .collect();
     let after = query.ids(&current);
-    let (ids, kind) = window.mailboxes(account);
+    let flags = super::mailbox::memberships(service, token, account, &window)?;
+    let (ids, kind) = window.mailboxes(account, &flags);
     let (removed, added) = super::changes::delta(&window, &ids, &kind, &after, max)?;
     Ok(
         json!({"accountId":account.id,"oldQueryState":state,"newQueryState":query.state(account.revision),"removed":removed,"added":added,"total":after.len()}),

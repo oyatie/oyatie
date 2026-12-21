@@ -15,6 +15,7 @@ mod outbound;
 mod queue;
 mod records;
 mod schema;
+mod selection;
 mod submission;
 mod submission_history;
 mod submission_query;
@@ -169,24 +170,24 @@ fn storage(error: rusqlite::Error) -> Error {
 }
 
 impl MetadataStore for SqliteStore {
-    fn messages(&self, account: &str, ids: &[String]) -> Result<mail_api::MessageSelection, Error> {
-        if ids.len() > 256 {
-            return Err(Error::OverQuota);
-        }
+    fn folders(&self, id: &str) -> Result<Account, Error> {
         let mut db = self.connection.lock().map_err(|_| Error::Unavailable)?;
         let tx = db.transaction().map_err(storage)?;
-        let revision: u64 = tx
-            .query_row(
-                "SELECT revision FROM accounts WHERE id=?1",
-                [account],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(storage)?
-            .ok_or(Error::NotFound)?;
-        let ids = ids.iter().map(String::as_str).collect();
-        let messages = records::by_ids(&tx, account, &ids)?;
-        Ok(mail_api::MessageSelection { revision, messages })
+        records::header(&tx, id)
+    }
+    fn recent(
+        &self,
+        id: &str,
+        position: i64,
+        limit: usize,
+    ) -> Result<mail_api::MessagePage, Error> {
+        selection::page(self, id, position, limit)
+    }
+    fn push_state(&self, id: &str) -> Result<mail_api::PushState, Error> {
+        selection::state(self, id)
+    }
+    fn messages(&self, account: &str, ids: &[String]) -> Result<mail_api::MessageSelection, Error> {
+        selection::messages(self, account, ids)
     }
     fn mailbox_uids(&self, account: &str, mailbox: &str) -> Result<MailboxSelection, Error> {
         let mut db = self.connection.lock().map_err(|_| Error::Unavailable)?;
@@ -239,7 +240,7 @@ impl MetadataStore for SqliteStore {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
-        let retention = history::compact(&tx, account, now, policy, cursors)?;
+        let retention = history::compact(&tx, account, now, policy, cursors, &self.enabled)?;
         tx.commit().map_err(storage)?;
         Ok(retention)
     }

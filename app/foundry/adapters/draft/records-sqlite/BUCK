@@ -7,7 +7,9 @@ rust_library(
     deps = [
         "//app/foundry/ports/store-access:foundry-store-access",
         "//app/foundry/adapters/draft/store-local:foundry-store-local-draft",
+        "third-party//:sha2",
         "//app/foundry/ports/draft/records:foundry-records-draft",
+        "//app/mail/ports/api:mail-api",
         "third-party//:rusqlite",
     ],
 )
@@ -23,6 +25,7 @@ rust_test(
         "//app/foundry/adapters/draft/store-local:foundry-store-local-draft",
         ":foundry-records-sqlite-draft",
         "//app/foundry/ports/draft/records:foundry-records-draft",
+        "//app/mail/ports/api:mail-api",
         "third-party//:rusqlite",
     ],
 )

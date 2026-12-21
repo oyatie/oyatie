@@ -134,6 +134,7 @@ pub(crate) fn compact(
     now: i64,
     policy: RetentionPolicy,
     cursors: &[(Consumer, u64)],
+    enabled: &[Consumer],
 ) -> Result<Retention, Error> {
     let (revision, floor): (u64, u64) = db
         .query_row(
@@ -159,7 +160,18 @@ pub(crate) fn compact(
         )
         .map_err(storage)?;
     let candidate = by_age.unwrap_or(0).max(by_rows.unwrap_or(0)).min(revision);
-    let named: Vec<(&str, u64)> = cursors.iter().map(|(c, n)| (c.name(), *n)).collect();
+    let mut named: Vec<(&str, u64)> = cursors.iter().map(|(c, n)| (c.name(), *n)).collect();
+    for &consumer in enabled {
+        // The first acknowledgement can replace a pending start after the
+        // caller sampled its cursors. Read both within the deletion transaction.
+        let current = match super::feed::cursor(db, consumer, account)? {
+            Some(ack) => Some(ack),
+            None => super::feed_ops::start(db, consumer, account)?,
+        };
+        if let Some(position) = current {
+            named.push((consumer.name(), position));
+        }
+    }
     let retention = policy.floor(floor, candidate, &named);
     let next = match &retention {
         Retention::Advanced { floor } | Retention::Blocked { floor, .. } => *floor,

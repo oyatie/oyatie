@@ -99,6 +99,41 @@ impl Query {
     }
 }
 
+pub(super) fn recent(
+    service: &MailService,
+    token: &str,
+    id: &str,
+    args: &Value,
+) -> Result<Option<Value>, &'static str> {
+    if !args["anchor"].is_null()
+        || !args["filter"].is_null()
+        || !args["sort"].is_null()
+        || args["collapseThreads"] == true
+    {
+        return Ok(None);
+    }
+    service
+        .authorize(token, id, mail_api::Action::Read)
+        .map_err(|e| {
+            if e == mail_kernel::Error::Unavailable {
+                "serverFail"
+            } else {
+                "accountNotFound"
+            }
+        })?;
+    let query = Query::parse(id, args)?;
+    let (_, limit) = page(&[], args)?;
+    let position = args["position"].as_i64().unwrap_or(0);
+    let page = service
+        .store
+        .recent(id, position, limit)
+        .map_err(super::method::error)?;
+    Ok(Some(
+        json!({"accountId":id,"queryState":query.state(page.revision),"canCalculateChanges":query.stateful(),
+        "position":page.position,"ids":page.ids,"total":page.total}),
+    ))
+}
+
 pub(super) fn query(
     service: &MailService,
     token: &str,

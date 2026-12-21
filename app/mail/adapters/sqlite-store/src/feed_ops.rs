@@ -3,7 +3,7 @@ use super::feed::{audited, tail};
 use super::{SqliteStore, storage};
 use mail_api::{AuditRow, Consumer};
 use mail_kernel::Error;
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 impl SqliteStore {
     /// Every provisioned account id, for the cell's compaction pass.
@@ -17,6 +17,34 @@ impl SqliteStore {
             .collect::<Result<_, _>>()
             .map_err(storage)
     }
+}
+
+pub(super) fn observe(db: &Connection, c: Consumer, id: &str, tail: u64) -> Result<u64, Error> {
+    db.execute(
+        "INSERT INTO feed_starts(consumer,account,revision) SELECT consumer,account,?3 FROM feed_dirty
+         WHERE consumer=?1 AND account=?2 ON CONFLICT(consumer,account) DO NOTHING",
+        params![c.name(), id, tail],
+    ).map_err(storage)?;
+    Ok(start(db, c, id)?.unwrap_or(tail))
+}
+
+pub(super) fn start(db: &Connection, c: Consumer, id: &str) -> Result<Option<u64>, Error> {
+    db.query_row(
+        "SELECT revision FROM feed_starts WHERE consumer=?1 AND account=?2",
+        params![c.name(), id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(storage)
+}
+
+pub(super) fn clear_start(db: &Connection, c: Consumer, id: &str) -> Result<(), Error> {
+    db.execute(
+        "DELETE FROM feed_starts WHERE consumer=?1 AND account=?2",
+        params![c.name(), id],
+    )
+    .map_err(storage)?;
+    Ok(())
 }
 
 pub(super) fn reconcile(
@@ -79,6 +107,7 @@ pub(super) fn dead_letter(
         params![consumer.name(), account, revision],
     )
     .map_err(storage)?;
+    clear_start(&tx, consumer, account)?;
     tx.execute(
         "UPDATE feed_dirty SET poison=NULL,not_before=0 WHERE consumer=?1 AND account=?2",
         params![consumer.name(), account],
@@ -108,6 +137,10 @@ pub(super) fn retire_cursor(
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(storage)?;
+    tx.execute(
+        "DELETE FROM feed_starts WHERE consumer=?1 AND (?2 IS NULL OR account IN (SELECT id FROM accounts WHERE tenant=?2))",
+        params![consumer.name(), tenant],
+    ).map_err(storage)?;
     let retired = match tenant {
         Some(tenant) => tx.execute(
             "DELETE FROM feed_cursors WHERE consumer=?1 AND account IN (SELECT id FROM accounts WHERE tenant=?2)",

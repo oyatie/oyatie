@@ -1,5 +1,35 @@
 use mail_kernel::{Account, Command, Error, MailboxProperties, MailboxState};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) fn memberships(
+    service: &mail_service::MailService,
+    token: &str,
+    account: &Account,
+    window: &super::changes::Window,
+) -> Result<BTreeMap<String, Vec<String>>, &'static str> {
+    let ids: BTreeSet<_> = window
+        .rows
+        .iter()
+        .filter_map(|(_, entry)| match entry {
+            mail_kernel::HistoryEntry::Flags { id } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut flags = BTreeMap::new();
+    for batch in ids.into_iter().collect::<Vec<_>>().chunks(256) {
+        let selected = service
+            .messages(token, &account.id, batch)
+            .map_err(super::method::error)?;
+        if selected.revision != account.revision {
+            return Err(super::retry::BUSY);
+        }
+        for message in selected.messages {
+            flags.insert(message.id, message.mailboxes.into_keys().collect());
+        }
+    }
+    Ok(flags)
+}
 
 pub(super) fn writable(
     service: &mail_service::MailService,

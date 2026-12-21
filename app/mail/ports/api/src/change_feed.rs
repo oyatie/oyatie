@@ -26,16 +26,15 @@ pub struct Resume {
 pub enum FeedRead {
     Changes {
         cursor: Cursor,
+        /// The first observed tail is still pending publication and acknowledgement.
+        initial: bool,
         page: HistoryPage,
     },
     /// The cursor is below the account's `history_floor`: the consumer was
     /// disabled, compaction advanced, and it was re-enabled. The read marks
     /// the key poison (`cursor-below-floor`); never acked; released only by
     /// `retire_cursor`.
-    BelowFloor {
-        cursor: Cursor,
-        floor: u64,
-    },
+    BelowFloor { cursor: Cursor, floor: u64 },
 }
 
 /// A durable operator action: reason, UTC time and `user@host`.
