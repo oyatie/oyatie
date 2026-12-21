@@ -20,6 +20,8 @@ fn live_store_contract() {
     let result = run_suite(&fresh);
     assert!(result.is_ok(), "{result:?}");
     let report = result.unwrap();
-    assert!(report.measures.iter().any(|m| m.value > 0));
+    let probes: Vec<_> = report.measures.iter().filter(|m| m.gate == 2).collect();
+    assert_eq!(probes.len(), 8);
+    assert!(probes.iter().all(|m| m.value > 0), "{probes:?}");
     eprintln!("{:?}", report.measures);
 }

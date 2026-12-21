@@ -142,8 +142,25 @@ impl MailService {
         budget: &Budget,
     ) -> Result<(Execution, Account), Error> {
         let execution = self.execute(token, id, precondition, commands, budget)?;
-        Ok((execution, self.store.account(id)?))
+        let account = after_commit(budget, || self.store.account(id))?;
+        Ok((execution, account))
     }
+}
+
+// The caller retries the entire command on Busy. Once committed, only
+// the projection read can be retried, even if its own budget runs out.
+fn after_commit<T>(
+    budget: &Budget,
+    mut read: impl FnMut() -> Result<T, Error>,
+) -> Result<T, Error> {
+    for _ in 0..5 {
+        match read() {
+            Err(Error::Busy) if budget.expired() => break,
+            Err(Error::Busy) => continue,
+            result => return result,
+        }
+    }
+    Err(Error::Unavailable)
 }
 
 /// Standalone policy grants only the authenticated account's owner. Hosted
@@ -165,4 +182,22 @@ impl Policy for OwnerPolicy {
             Err(Error::Forbidden)
         }
     }
+}
+
+#[test]
+fn busy_projection_after_commit_never_requests_command_replay() {
+    let mut reads = [Err(Error::Busy), Ok(7)].into_iter();
+    assert_eq!(
+        after_commit(&Budget::fixed(), || reads.next().unwrap()),
+        Ok(7)
+    );
+    assert_eq!(
+        after_commit(&Budget::fixed(), || Err::<(), _>(Error::Busy)),
+        Err(Error::Unavailable)
+    );
+    let expired = Budget::until(std::time::Instant::now());
+    assert_eq!(
+        after_commit(&expired, || Err::<(), _>(Error::Busy)),
+        Err(Error::Unavailable)
+    );
 }

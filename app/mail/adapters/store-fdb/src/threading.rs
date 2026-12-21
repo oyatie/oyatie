@@ -81,8 +81,7 @@ impl References {
     fn threads(&self, tx: &Tx<'_>, account: &str) -> Result<BTreeSet<String>, Error> {
         let mut matches = BTreeSet::new();
         for key in self.anchors(tx, account) {
-            if let Some(representative) = tx.get::<String>(&key)? {
-                crate::mapped();
+            if let Some(representative) = tx.cached::<String>(&key)? {
                 matches.insert(representative);
             }
         }
@@ -95,8 +94,13 @@ impl References {
         account: &str,
         ids: &mut BTreeSet<String>,
     ) -> Result<(), Error> {
+        let matches = self.threads(tx, account)?;
+        if matches.len() < 2 {
+            ids.extend(matches);
+            return Ok(());
+        }
         let mut threads = BTreeSet::new();
-        for id in self.threads(tx, account)? {
+        for id in matches {
             let m: Message = tx.require(&tx.message(account, &id))?;
             threads.insert(m.thread_id().to_owned());
             ids.insert(id);
@@ -162,7 +166,7 @@ impl Tx<'_> {
             let group = root.clone().tag(b'r').part(hash).part(&refs.subject);
             let anchor = root.clone().tag(b'l').part(hash).part(&refs.subject);
             let key = group.clone().part(id);
-            let member = self.get::<String>(&anchor)?;
+            let member = self.cached::<String>(&anchor)?;
             if remove {
                 self.remove(&key);
                 if member.as_deref() == Some(id) {

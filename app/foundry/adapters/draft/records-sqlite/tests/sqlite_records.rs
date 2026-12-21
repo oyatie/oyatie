@@ -11,7 +11,7 @@ use foundry_records_draft::conformance::{
     check_object_sequences_are_dense_per_object, check_replay_is_tenant_isolated,
     check_replay_returns_envelopes_in_order, check_spent_answers_the_original_envelope,
 };
-use foundry_records_draft::{ActionEnvelope, RecordsLog};
+use foundry_records_draft::{ActionEnvelope, Receipt, RecordsLog, RecordsLogError, SealedEnvelope};
 use foundry_records_sqlite_draft::SqliteRecordsLog;
 
 struct SqliteFixture {
@@ -119,6 +119,8 @@ use std::sync::Mutex;
 struct Feed {
     cursor: Mutex<usize>,
     fault: Mutex<bool>,
+    tail: Option<u64>,
+    acknowledged: Mutex<Vec<u64>>,
     poisoned: Mutex<bool>,
 }
 
@@ -147,9 +149,10 @@ impl ChangeFeed for Feed {
     fn changes(&self, _: Consumer, _: &str, _: usize) -> Result<FeedRead, Error> {
         Ok(FeedRead::Changes {
             cursor: Cursor(1),
+            initial: true,
             page: HistoryPage {
                 since: 1,
-                revision: 1,
+                revision: self.tail.unwrap_or(1),
                 ..HistoryPage::default()
             },
         })
@@ -163,13 +166,15 @@ impl ChangeFeed for Feed {
         _: i64,
     ) -> Result<(), Error> {
         assert_eq!(c, Consumer::FoundryRecords);
-        assert_eq!(revision, 1);
         let mut cursor = self.cursor.lock().unwrap();
         assert_eq!(id, format!("account-{}", *cursor));
         if std::mem::take(&mut *self.fault.lock().unwrap()) {
             return Err(Error::Unavailable);
         }
-        *cursor += 1;
+        self.acknowledged.lock().unwrap().push(revision);
+        if revision == self.tail.unwrap_or(1) {
+            *cursor += 1;
+        }
         Ok(())
     }
     fn poison(&self, _: Consumer, _: &str, _: &str) -> Result<(), Error> {
@@ -227,4 +232,60 @@ fn lost_mail_ack_replays_into_a_durable_tenant_stream() {
     );
     assert!(*replay.poisoned.lock().unwrap());
     assert_eq!(*replay.cursor.lock().unwrap(), 0);
+}
+
+#[test]
+fn initial_observation_is_published_even_if_the_tail_advanced_before_retry() {
+    let source = Feed {
+        tail: Some(2),
+        ..Feed::default()
+    };
+    let mut fixture = SqliteFixture::new("mail-observation");
+    assert_eq!(
+        consume_mail(&source, fixture.log(), &mut Resume::default(), 2),
+        Ok(2)
+    );
+    assert_eq!(*source.acknowledged.lock().unwrap(), [1, 2]);
+    assert!(fixture.reopen());
+    let revisions: Vec<_> = fixture
+        .log()
+        .replay("one", 1)
+        .unwrap()
+        .into_iter()
+        .map(|e| u64::from_be_bytes(e.envelope.payload.try_into().unwrap()))
+        .collect();
+    assert_eq!(revisions, [1, 2]);
+}
+
+#[test]
+fn concurrent_publishers_share_the_first_observation_time() {
+    struct Race<'a>(&'a mut SqliteRecordsLog, SqliteRecordsLog);
+    impl RecordsLog for Race<'_> {
+        fn append(&mut self, event: ActionEnvelope) -> Result<Receipt, RecordsLogError> {
+            let mut first = event.clone();
+            first.observed_at_epoch_ms -= 1000;
+            self.1.append(first)?;
+            self.0.append(event)
+        }
+
+        fn replay(&self, tenant: &str, from: u64) -> Result<Vec<SealedEnvelope>, RecordsLogError> {
+            self.0.replay(tenant, from)
+        }
+
+        fn head(&self, tenant: &str) -> Result<u64, RecordsLogError> {
+            self.0.head(tenant)
+        }
+    }
+
+    let source = Feed::default();
+    let mut fixture = SqliteFixture::new("mail-race");
+    let other = SqliteRecordsLog::open(&fixture.path).unwrap();
+    let mut race = Race(fixture.log(), other);
+    assert_eq!(
+        consume_mail(&source, &mut race, &mut Resume::default(), 1),
+        Ok(1)
+    );
+    assert_eq!(race.head("one").unwrap(), 1);
+    assert_eq!(*source.acknowledged.lock().unwrap(), [1]);
+    assert!(!*source.poisoned.lock().unwrap());
 }

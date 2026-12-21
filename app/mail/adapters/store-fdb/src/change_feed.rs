@@ -3,7 +3,7 @@ use crate::{
     key::Key,
     transaction::{Tx, decode},
 };
-use mail_api::{AuditRow, ChangeFeed, Consumer, Cursor, Dirty, FeedRead, Resume};
+use mail_api::{AuditRow, ChangeFeed, Consumer, Dirty, FeedRead, Resume};
 use mail_kernel::{Account, Error};
 use serde::{Deserialize, Serialize};
 
@@ -12,15 +12,13 @@ pub(crate) struct Mark {
     pub due: i64,
     order: u64,
     pub poison: Option<String>,
+    #[serde(default)]
+    pub start: Option<u64>,
 }
 
 impl Tx<'_> {
     pub fn cursor(&self, c: Consumer, id: &str) -> Key {
         self.account(id).tag(b'C').part(c.name())
-    }
-
-    pub fn position(&self, c: Consumer, a: &Account) -> Result<u64, Error> {
-        Ok(self.get(&self.cursor(c, &a.id))?.unwrap_or(a.revision))
     }
 
     pub fn dirty_key(&self, c: Consumer, id: &str) -> Key {
@@ -102,7 +100,6 @@ impl Tx<'_> {
                 let Some((_, value)) = self.rows(range.clone(), 1, false)?.pop() else {
                     break;
                 };
-                crate::mapped();
                 budget -= 1;
                 let (tenant, _, _, _): (String, String, i64, Option<String>) = decode(&value)?;
                 let group = prefix.clone().raw(tenant.as_bytes()).tag(0);
@@ -112,7 +109,6 @@ impl Tx<'_> {
                 for (_, value) in self.rows(due, cap.min(limit - out.len()), false)? {
                     let (tenant, account, not_before, _): (String, String, i64, Option<String>) =
                         decode(&value)?;
-                    crate::mapped();
                     out.push(Dirty {
                         tenant,
                         account,
@@ -144,7 +140,7 @@ impl ChangeFeed for FdbStore {
     fn changes(&self, c: Consumer, id: &str, limit: usize) -> Result<FeedRead, Error> {
         self.run(|tx| {
             let a = tx.header(id)?;
-            let cursor = Cursor(tx.position(c, &a)?);
+            let (cursor, initial) = tx.observe(c, &a)?;
             if cursor.0 < a.history_floor {
                 let mut mark = tx.get::<Mark>(&tx.dirty_key(c, id))?.unwrap_or_default();
                 if mark.poison.is_none() {
@@ -158,6 +154,7 @@ impl ChangeFeed for FdbStore {
             } else {
                 Ok(FeedRead::Changes {
                     cursor,
+                    initial,
                     page: tx.history(id, cursor.0, limit)?,
                 })
             }

@@ -10,6 +10,14 @@ use reqwest::{
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io::Read, time::Duration};
 
+const RETIRED: &str = "x-amz-meta-oyatie-retired";
+
+enum Operation<'a> {
+    Read,
+    Create(&'a [u8]),
+    Retire,
+}
+
 /// Path-style S3, one credential and one bucket per region.
 pub struct S3Region {
     origin: String,
@@ -83,7 +91,7 @@ impl S3Region {
         })
     }
 
-    fn request(&self, key: &str, body: Option<&[u8]>, delete: bool) -> Result<Response, Error> {
+    fn request(&self, key: &str, operation: Operation<'_>) -> Result<Response, Error> {
         if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Error::Invalid);
         }
@@ -102,21 +110,28 @@ impl S3Region {
             clock.second()
         );
         let path = format!("/{}/{key}", self.bucket);
-        let hash = format!("{:x}", Sha256::digest(body.unwrap_or_default()));
+        let body = match operation {
+            Operation::Create(bytes) => bytes,
+            Operation::Read | Operation::Retire => &[],
+        };
+        let hash = format!("{:x}", Sha256::digest(body));
         let mut headers = BTreeMap::from([
             ("host", self.origin.trim_start_matches("https://")),
             ("x-amz-content-sha256", &hash),
             ("x-amz-date", &stamp),
         ]);
         let url = format!("{}{path}", self.origin);
-        let (method, mut request) = if let Some(raw) = body {
-            headers.insert("if-none-match", "*");
-            headers.insert("x-amz-server-side-encryption", "AES256");
-            ("PUT", self.client.put(url).body(raw.to_owned()))
-        } else if delete {
-            ("DELETE", self.client.delete(url))
-        } else {
-            ("GET", self.client.get(url))
+        let (method, mut request) = match operation {
+            Operation::Read => ("GET", self.client.get(url)),
+            Operation::Create(_) | Operation::Retire => {
+                if matches!(operation, Operation::Retire) {
+                    headers.insert(RETIRED, "1");
+                } else {
+                    headers.insert("if-none-match", "*");
+                }
+                headers.insert("x-amz-server-side-encryption", "AES256");
+                ("PUT", self.client.put(url).body(body.to_owned()))
+            }
         };
         let names = headers.keys().copied().collect::<Vec<_>>().join(";");
         let mut canonical = format!("{method}\n{path}\n\n");
@@ -154,23 +169,38 @@ impl ObjectReplica for S3Region {
         if bytes.len() > MAX_MESSAGE_BYTES {
             return Err(Error::OverQuota);
         }
-        match self.request(key, Some(bytes), false)?.status() {
+        match self.request(key, Operation::Create(bytes))?.status() {
             StatusCode::OK | StatusCode::PRECONDITION_FAILED => Ok(()),
             _ => Err(Error::Unavailable),
         }
     }
-    fn delete(&self, key: &str) -> Result<(), Error> {
-        match self.request(key, None, true)?.status() {
-            StatusCode::NO_CONTENT | StatusCode::NOT_FOUND => Ok(()),
-            _ => Err(Error::Unavailable),
+    fn retire(&self, key: &str) -> Result<(), Error> {
+        // Queue nonces and per-digest body versions never reuse a retired key.
+        // Keeping it occupied makes If-None-Match fail even after a lost reply.
+        if self.request(key, Operation::Retire)?.status() != StatusCode::OK {
+            return Err(Error::Unavailable);
+        }
+        let marker = self.request(key, Operation::Read)?;
+        if marker.status() == StatusCode::OK
+            && marker.content_length() == Some(0)
+            && marker.headers().get(RETIRED).is_some_and(|v| v == "1")
+            && marker
+                .headers()
+                .get("x-amz-server-side-encryption")
+                .is_some_and(|v| v == "AES256")
+        {
+            Ok(())
+        } else {
+            Err(Error::Unavailable)
         }
     }
     fn read(&self, key: &str, size: usize) -> Result<Vec<u8>, Error> {
         if size > MAX_MESSAGE_BYTES {
             return Err(Error::OverQuota);
         }
-        let response = self.request(key, None, false)?;
+        let response = self.request(key, Operation::Read)?;
         if response.status() != StatusCode::OK
+            || response.headers().contains_key(RETIRED)
             || !response
                 .headers()
                 .get("x-amz-server-side-encryption")

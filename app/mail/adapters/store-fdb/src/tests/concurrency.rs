@@ -101,3 +101,71 @@ fn uncertain_commits_recover_once_and_unavailability_aborts() {
     assert_eq!(db.account("a").unwrap().messages.len(), 3);
     assert_eq!(db.history("a", 0, 10).unwrap().rows.len(), 3);
 }
+
+#[test]
+#[cfg_attr(feature = "fdb", ignore = "requires a live cluster")]
+fn live_first_observation_survives_compaction_and_intervening_changes() {
+    let (db, _) = fixture();
+    let c = Consumer::FoundryRecords;
+    for n in 1..=3 {
+        db.execute("a", Precondition::Require(n - 1), vec![append(&db)])
+            .unwrap();
+        if n == 1 {
+            assert!(
+                matches!(db.changes(c, "a", 10).unwrap(), FeedRead::Changes { initial: true, cursor, .. } if cursor.0 == 1)
+            );
+        }
+    }
+    assert!(db.cursors("a", &[c]).unwrap().is_empty());
+    db.compact_history(
+        "a",
+        i64::MAX / 2,
+        RetentionPolicy {
+            max_age_secs: 0,
+            max_rows: 0,
+        },
+        &[],
+    )
+    .unwrap();
+    let FeedRead::Changes {
+        cursor,
+        initial,
+        page,
+    } = db.changes(c, "a", 10).unwrap()
+    else {
+        panic!()
+    };
+    assert!(initial);
+    assert_eq!(cursor.0, 1);
+    assert_eq!(
+        page.rows.iter().map(|row| row.0).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    db.acknowledge(c, "a", 1, 0, 0).unwrap();
+    assert!(matches!(
+        db.changes(c, "a", 10).unwrap(),
+        FeedRead::Changes { initial: false, .. }
+    ));
+    db.retire_cursor(c, None, "ops", "reset consumer").unwrap();
+    assert!(
+        matches!(db.changes(c, "a", 10).unwrap(), FeedRead::Changes { cursor, .. } if cursor.0 == 3)
+    );
+}
+
+#[test]
+#[cfg(not(feature = "fdb"))]
+fn lost_reply_with_a_busy_marker_probe_never_replays_an_append() {
+    for failures in [1, 5] {
+        let (db, _) = fixture();
+        let command = append(&db);
+        *db.memory.fault.lock().unwrap() = Some(memory::Fault::LostReplyThenBusy(failures));
+        let result = db.execute("a", Precondition::Observed(0), vec![command]);
+        if failures == 1 {
+            assert_eq!(result.unwrap().allocations, [("inbox".into(), 1)]);
+        } else {
+            assert_eq!(result, Err(Error::Unavailable));
+        }
+        assert_eq!(db.mailbox_uids("a", "inbox").unwrap().uid_next, 2);
+        assert_eq!(db.history("a", 0, 10).unwrap().rows.len(), 1);
+    }
+}

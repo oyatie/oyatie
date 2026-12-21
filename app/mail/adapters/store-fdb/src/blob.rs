@@ -273,7 +273,7 @@ impl BlobStore for FdbStore {
         })?;
         let pending = self.run(|tx| tx.list::<String>(&tx.root.clone().tag(b'J'), limit))?;
         for key in pending {
-            if !self.replicas.is_empty() && self.replicas.iter().all(|r| r.delete(&key).is_ok()) {
+            if !self.replicas.is_empty() && self.replicas.iter().all(|r| r.retire(&key).is_ok()) {
                 self.run(|tx| {
                     tx.remove(&tx.root.clone().tag(b'J').part(&key));
                     Ok(())

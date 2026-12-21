@@ -3,7 +3,60 @@ use mail_api::ObjectReplica;
 use mail_kernel::{Error, MAX_MESSAGE_BYTES, valid_identifier};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
+
+type Request = Box<dyn FnOnce(&dyn ObjectReplica) + Send>;
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+// Isolate blocking object I/O by region. A bounded queue per worker keeps a
+// stalled endpoint from retaining unbounded message data. All operations on
+// one key share a local worker. Retirement also fences writers on other hosts.
+pub(crate) struct Replica {
+    workers: Vec<mpsc::SyncSender<Request>>,
+}
+
+impl Replica {
+    fn new(region: Arc<dyn ObjectReplica>) -> Result<Self, Error> {
+        let mut workers = Vec::new();
+        for _ in 0..4 {
+            let (tx, rx) = mpsc::sync_channel::<Request>(4);
+            let replica = region.clone();
+            std::thread::Builder::new()
+                .name("mail-object".into())
+                .spawn(move || {
+                    for request in rx {
+                        request(replica.as_ref());
+                    }
+                })
+                .map_err(|_| Error::Unavailable)?;
+            workers.push(tx);
+        }
+        Ok(Self { workers })
+    }
+
+    fn submit(&self, key: &str, request: Request) -> Result<(), Error> {
+        let lane = usize::from(*key.as_bytes().first().ok_or(Error::Invalid)?) % self.workers.len();
+        self.workers[lane]
+            .try_send(request)
+            .map_err(|_| Error::Unavailable)
+    }
+
+    pub fn retire(&self, key: &str) -> Result<(), Error> {
+        let (tx, rx) = mpsc::channel();
+        let id = key.to_owned();
+        self.submit(
+            key,
+            Box::new(move |replica| {
+                let _ = tx.send(replica.retire(&id));
+            }),
+        )?;
+        rx.recv_timeout(TIMEOUT).map_err(|_| Error::Unavailable)?
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Content {
@@ -26,7 +79,10 @@ impl FdbStore {
         {
             return Err(Error::Invalid);
         }
-        self.replicas = replicas;
+        self.replicas = replicas
+            .into_iter()
+            .map(Replica::new)
+            .collect::<Result<_, _>>()?;
         Ok(self)
     }
 
@@ -50,20 +106,32 @@ impl FdbStore {
     }
 
     pub(crate) fn publish(&self, content: &Content, raw: &[u8]) -> Result<(), Error> {
-        let key = content.key.as_str();
-        // Neither successful PUTs nor ETags alone establish durability.
-        let mut verified = 0;
-        for replica in &self.replicas {
-            if replica.create(key, raw).is_ok()
-                && replica
-                    .read(key, raw.len())
-                    .is_ok_and(|stored| stored == raw)
-            {
-                verified += 1;
-            }
+        let deadline = Instant::now() + TIMEOUT;
+        let bytes: Arc<[u8]> = raw.into();
+        let (tx, rx) = mpsc::channel();
+        for worker in &self.replicas {
+            let key = content.key.clone();
+            let data = bytes.clone();
+            let result = tx.clone();
+            let _ = worker.submit(
+                &content.key,
+                Box::new(move |replica| {
+                    // Neither successful PUTs nor ETags alone establish durability.
+                    if Instant::now() < deadline
+                        && replica.create(&key, &data).is_ok()
+                        && replica
+                            .read(&key, data.len())
+                            .is_ok_and(|stored| stored == data.as_ref())
+                    {
+                        let _ = result.send(());
+                    }
+                }),
+            );
         }
-        if verified < 2 {
-            return Err(Error::Unavailable);
+        drop(tx);
+        for _ in 0..2 {
+            rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| Error::Unavailable)?;
         }
         Ok(())
     }
@@ -72,11 +140,37 @@ impl FdbStore {
         if content.size > MAX_MESSAGE_BYTES {
             return Err(Error::Unavailable);
         }
-        for replica in &self.replicas {
-            if let Ok(bytes) = replica.read(&content.key, content.size)
-                && bytes.len() == content.size
-                && format!("{:x}", Sha256::digest(&bytes)) == content.digest
+        let deadline = Instant::now() + TIMEOUT;
+        let (tx, rx) = mpsc::channel();
+        for worker in &self.replicas {
+            let expected = content.clone();
+            let result = tx.clone();
+            if worker
+                .submit(
+                    &content.key,
+                    Box::new(move |replica| {
+                        let bytes =
+                            replica
+                                .read(&expected.key, expected.size)
+                                .ok()
+                                .filter(|bytes| {
+                                    bytes.len() == expected.size
+                                        && format!("{:x}", Sha256::digest(bytes)) == expected.digest
+                                });
+                        let _ = result.send(bytes);
+                    }),
+                )
+                .is_ok()
             {
+                // Give a healthy replica a short head start before hedging the read.
+                if let Ok(Some(bytes)) = rx.recv_timeout(Duration::from_millis(25)) {
+                    return Ok(bytes);
+                }
+            }
+        }
+        drop(tx);
+        while let Ok(result) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            if let Some(bytes) = result {
                 return Ok(bytes);
             }
         }

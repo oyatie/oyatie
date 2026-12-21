@@ -32,6 +32,9 @@ impl Engine for Transaction {
             .map_err(unavailable)
     }
 
+    fn read_conflict(&self, key: &[u8]) -> Result<(), Error> {
+        Transaction::read_conflict(self, key).map_err(unavailable)
+    }
     fn read_many(&self, keys: &[crate::key::Key]) -> Result<Vec<Option<Vec<u8>>>, Error> {
         let futures: Vec<_> = keys.iter().map(|k| self.get(k.as_bytes(), false)).collect();
         futures

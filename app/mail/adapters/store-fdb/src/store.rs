@@ -20,7 +20,7 @@ pub struct FdbConfig {
 pub struct FdbStore {
     pub(crate) config: FdbConfig,
     pub(crate) enabled: Vec<mail_api::Consumer>,
-    pub(crate) replicas: Vec<std::sync::Arc<dyn mail_api::ObjectReplica>>,
+    pub(crate) replicas: Vec<crate::content::Replica>,
     #[cfg(all(test, not(feature = "fdb")))]
     pub(crate) memory: crate::tests::Memory,
     #[cfg(feature = "fdb")]

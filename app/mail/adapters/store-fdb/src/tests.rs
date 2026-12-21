@@ -31,8 +31,10 @@ const TOKEN: &str = "test-test-test-test-test-test-test-test-test";
 #[derive(Default)]
 struct Region {
     name: String,
-    data: Mutex<BTreeMap<String, Vec<u8>>>,
+    data: Mutex<BTreeMap<String, Option<Vec<u8>>>>,
     down: AtomicBool,
+    refuse_retire: AtomicBool,
+    stall: Mutex<Option<recovery::StalledPut>>,
 }
 impl ObjectReplica for Region {
     fn region(&self) -> &str {
@@ -42,6 +44,10 @@ impl ObjectReplica for Region {
         &self.name
     }
     fn create(&self, key: &str, bytes: &[u8]) -> Result<(), Error> {
+        let stalled = self.stall.lock().unwrap().take();
+        if let Some(put) = &stalled {
+            put.wait.recv().map_err(|_| Error::Unavailable)?;
+        }
         if self.down.load(Ordering::SeqCst) {
             return Err(Error::Unavailable);
         }
@@ -49,11 +55,17 @@ impl ObjectReplica for Region {
             .lock()
             .unwrap()
             .entry(key.into())
-            .or_insert_with(|| bytes.to_vec());
+            .or_insert_with(|| Some(bytes.to_vec()));
+        if let Some(put) = stalled {
+            let _ = put.finished.send(());
+        }
         Ok(())
     }
-    fn delete(&self, key: &str) -> Result<(), Error> {
-        self.data.lock().unwrap().remove(key);
+    fn retire(&self, key: &str) -> Result<(), Error> {
+        if self.refuse_retire.load(Ordering::SeqCst) {
+            return Err(Error::Unavailable);
+        }
+        self.data.lock().unwrap().insert(key.into(), None);
         Ok(())
     }
     fn read(&self, key: &str, _: usize) -> Result<Vec<u8>, Error> {
@@ -64,7 +76,7 @@ impl ObjectReplica for Region {
             .lock()
             .unwrap()
             .get(key)
-            .cloned()
+            .and_then(Clone::clone)
             .ok_or(Error::Unavailable)
     }
 }
@@ -156,7 +168,12 @@ fn live_durability_before_visibility_and_recovery_after_a_region_is_lost() {
     regions[1].down.store(true, Ordering::SeqCst);
     #[cfg(feature = "fdb")]
     let db = open(db.config().clone())
-        .with_replicas(db.replicas.clone())
+        .with_replicas(
+            regions
+                .iter()
+                .map(|r| r.clone() as Arc<dyn ObjectReplica>)
+                .collect(),
+        )
         .unwrap();
     assert_eq!(db.blob("a", "e1").unwrap(), RAW);
     assert_eq!(db.blob("a", &blob).unwrap(), RAW);
@@ -168,6 +185,7 @@ fn live_durability_before_visibility_and_recovery_after_a_region_is_lost() {
         .lock()
         .unwrap()
         .values_mut()
+        .flatten()
         .for_each(|v| v[0] ^= 1);
     assert_eq!(db.blob("a", "e1"), Err(Error::Unavailable));
     regions[1].down.store(false, Ordering::SeqCst);
@@ -252,7 +270,7 @@ fn live_atomic_mutations_uids_history_and_replay() {
     assert_eq!(db.acknowledge(consumer, "a", 5, 0, 0), Err(Error::Conflict));
     db.acknowledge(consumer, "a", 1, 0, 0).unwrap();
     db.acknowledge(consumer, "a", 1, 0, 0).unwrap();
-    let FeedRead::Changes { cursor, page } = db.changes(consumer, "a", 10).unwrap() else {
+    let FeedRead::Changes { cursor, page, .. } = db.changes(consumer, "a", 10).unwrap() else {
         panic!()
     };
     assert_eq!(cursor.0, 1);

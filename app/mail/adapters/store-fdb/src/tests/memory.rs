@@ -17,6 +17,8 @@ pub(crate) struct Memory {
 }
 pub(super) enum Fault {
     LostReply,
+    LostReplyThenBusy(u8),
+    BusyRead(u8),
     LostRequest,
     Conflict,
     Unavailable,
@@ -41,6 +43,14 @@ impl FdbStore {
 
 impl Engine for Batch<'_> {
     fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let mut fault = self.fault.lock().unwrap();
+        if let Some(Fault::BusyRead(remaining)) = &mut *fault {
+            *remaining -= 1;
+            if *remaining == 0 {
+                *fault = None;
+            }
+            return Err(Error::Busy);
+        }
         Ok(self.data.get(key).cloned())
     }
     fn range(
@@ -78,6 +88,9 @@ impl Engine for Batch<'_> {
     fn commit(&mut self) -> Result<Commit, Error> {
         let fault = self.fault.lock().unwrap().take();
         match fault {
+            Some(Fault::LostReplyThenBusy(n)) => {
+                *self.fault.lock().unwrap() = Some(Fault::BusyRead(n));
+            }
             Some(Fault::Conflict) => return Ok(Commit::Retry),
             Some(Fault::LostRequest) => return Ok(Commit::Uncertain),
             Some(Fault::Unavailable) => return Err(Error::Unavailable),

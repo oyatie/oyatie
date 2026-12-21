@@ -8,6 +8,10 @@ use mail_sqlite_store::SqliteStore;
 
 const FOUNDRY: Consumer = Consumer::FoundryRecords;
 const OP: &str = "ops@example.org";
+const TIGHT: RetentionPolicy = RetentionPolicy {
+    max_age_secs: 0,
+    max_rows: 1,
+};
 
 fn store(enabled: &[Consumer]) -> SqliteStore {
     let db = SqliteStore::open(":memory:")
@@ -66,7 +70,7 @@ fn a_commit_marks_every_enabled_consumer_and_an_ack_clears_only_at_the_tail() {
     let r2 = touch(&db, "a1");
     assert_eq!(dirty(&db, &mut Resume::default()), ["a1"]);
     // Absent cursor ⇒ the feed starts at the tail: nothing to replay.
-    let FeedRead::Changes { cursor, page } = db.changes(FOUNDRY, "a1", 100).unwrap() else {
+    let FeedRead::Changes { cursor, page, .. } = db.changes(FOUNDRY, "a1", 100).unwrap() else {
         panic!()
     };
     assert_eq!((cursor.0, page.rows.len()), (r2, 0));
@@ -82,7 +86,7 @@ fn a_commit_marks_every_enabled_consumer_and_an_ack_clears_only_at_the_tail() {
             .account,
         "a1"
     );
-    let FeedRead::Changes { cursor, page } = db.changes(FOUNDRY, "a1", 100).unwrap() else {
+    let FeedRead::Changes { cursor, page, .. } = db.changes(FOUNDRY, "a1", 100).unwrap() else {
         panic!()
     };
     assert_eq!((cursor.0, page.revision), (r1, r2));
@@ -150,12 +154,8 @@ fn a_cursor_below_the_floor_is_refused_until_retired_and_retirement_releases_the
     }
     db.acknowledge(FOUNDRY, "a1", r1, 0, 0).unwrap();
     // Compaction with the consumer enabled never passes its cursor.
-    let policy = RetentionPolicy {
-        max_age_secs: 0,
-        max_rows: 1,
-    };
     let cursors = db.cursors("a1", &[FOUNDRY]).unwrap();
-    db.compact_history("a1", i64::MAX / 2, policy, &cursors)
+    db.compact_history("a1", i64::MAX / 2, TIGHT, &cursors)
         .unwrap();
     assert!(matches!(
         db.changes(FOUNDRY, "a1", 100).unwrap(),
@@ -163,7 +163,9 @@ fn a_cursor_below_the_floor_is_refused_until_retired_and_retirement_releases_the
     ));
     // Disabled consumer: compaction passes the old cursor; re-enabled, the
     // feed reports BelowFloor and refuses to ack.
-    db.compact_history("a1", i64::MAX / 2, policy, &[]).unwrap();
+    let db = db.with_consumers(&[]);
+    db.compact_history("a1", i64::MAX / 2, TIGHT, &[]).unwrap();
+    let db = db.with_consumers(&[FOUNDRY]);
     let floor = db.account("a1").unwrap().history_floor;
     assert!(floor > r1);
     assert!(
@@ -227,24 +229,24 @@ fn scheduling_is_round_robin_over_tenants_with_a_per_tenant_cap_and_a_resume_pos
     );
 }
 
-#[test]
-fn reconcile_re_marks_accounts_whose_cursor_is_behind_their_tail() {
-    // Two handles on one file: the enabled one acks at the tail; a commit
-    // through the unconfigured one writes no dirty key — the lost-key state.
-    let path = std::env::temp_dir().join(format!(
-        "mail-feed-{}-{}.sqlite",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+fn persistent() -> (std::path::PathBuf, SqliteStore) {
+    let nonce = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let path =
+        std::env::temp_dir().join(format!("mail-feed-{}-{nonce}.sqlite", std::process::id()));
     let db = SqliteStore::open(&path).unwrap().with_consumers(&[FOUNDRY]);
     db.provision(
         Account::new("a1", "ta", "a1", "a1@example.org").unwrap(),
         &"a1".repeat(16),
     )
     .unwrap();
+    (path, db)
+}
+
+#[test]
+fn reconcile_re_marks_accounts_whose_cursor_is_behind_their_tail() {
+    // Two handles on one file: the enabled one acks at the tail; a commit
+    // through the unconfigured one writes no dirty key — the lost-key state.
+    let (path, db) = persistent();
     let silent = SqliteStore::open(&path).unwrap();
     let r = touch(&db, "a1");
     db.acknowledge(FOUNDRY, "a1", r, 0, 0).unwrap();
@@ -258,4 +260,40 @@ fn reconcile_re_marks_accounts_whose_cursor_is_behind_their_tail() {
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(path.with_extension(format!("sqlite{suffix}")));
     }
+}
+
+#[test]
+fn retention_survives_reopen_and_a_first_ack_after_cursor_sampling() {
+    let (path, db) = persistent();
+    touch(&db, "a1");
+    db.changes(FOUNDRY, "a1", 10).unwrap();
+    drop(db);
+    let db = SqliteStore::open(&path).unwrap().with_consumers(&[FOUNDRY]);
+    touch(&db, "a1");
+    touch(&db, "a1");
+    let snapshot = db.cursors("a1", &[FOUNDRY]).unwrap();
+    assert!(snapshot.is_empty());
+    for pending in [true, false] {
+        db.compact_history("a1", i64::MAX / 2, TIGHT, &snapshot)
+            .unwrap();
+        let read = db.changes(FOUNDRY, "a1", 10).unwrap();
+        let FeedRead::Changes {
+            cursor,
+            page,
+            initial,
+        } = read
+        else {
+            panic!("compaction passed the unconsumed revisions: {read:?}")
+        };
+        assert_eq!((cursor.0, initial), (1, pending));
+        assert_eq!(page.rows.iter().map(|r| r.0).collect::<Vec<_>>(), [2, 3]);
+        db.acknowledge(FOUNDRY, "a1", 1, 0, 0).unwrap();
+    }
+    db.retire_cursor(FOUNDRY, Some("ta"), OP, "reset").unwrap();
+    touch(&db, "a1");
+    assert!(
+        matches!(db.changes(FOUNDRY, "a1", 10).unwrap(), FeedRead::Changes { cursor, .. } if cursor.0 == 4)
+    );
+    drop(db);
+    std::fs::remove_file(path).unwrap();
 }

@@ -166,6 +166,7 @@ impl Window {
     pub fn mailboxes<'a>(
         &'a self,
         account: &'a Account,
+        memberships: &'a BTreeMap<String, Vec<String>>,
     ) -> (
         impl Fn(&HistoryEntry) -> Vec<String> + 'a,
         impl Fn(&str) -> Option<Kind> + 'a,
@@ -176,12 +177,7 @@ impl Window {
             HistoryEntry::Added { mailbox, .. } | HistoryEntry::Removed { mailbox, .. } => {
                 vec![mailbox.clone()]
             }
-            HistoryEntry::Flags { id } => account
-                .messages
-                .iter()
-                .find(|m| m.id == *id)
-                .map(|m| m.mailboxes.keys().cloned().collect())
-                .unwrap_or_default(),
+            HistoryEntry::Flags { id } => memberships.get(id).cloned().unwrap_or_default(),
             HistoryEntry::Thread { .. } => vec![],
         };
         let kind = move |id: &str| match account.mailboxes.iter().find(|m| m.id == id) {
@@ -222,7 +218,8 @@ pub(super) fn mailbox(
     args: &Value,
 ) -> Result<Value, &'static str> {
     let window = window(service, token, account, since(args, "sinceState")?)?;
-    let (ids, kind) = window.mailboxes(account);
+    let flags = super::mailbox::memberships(service, token, account, &window)?;
+    let (ids, kind) = window.mailboxes(account, &flags);
     let mut value = window.response(account, args, &ids, &kind)?;
     // Only counters moved on every updated mailbox ⇒ name them so a client
     // re-fetches nothing else; a property change of one ⇒ null (Stalwart:

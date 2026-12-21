@@ -169,3 +169,51 @@ fn live_local_and_remote_are_accepted_together_and_cancel_is_fenced() {
     );
     assert_eq!(db.query_submissions("a", None, &query).unwrap().total, 0);
 }
+
+#[test]
+#[cfg_attr(feature = "fdb", ignore = "requires a live cluster")]
+fn live_retry_keeps_the_submission_owner_until_both_recipients_settle() {
+    for local_last in [true, false] {
+        let (db, _) = fixture();
+        db.execute("a", Precondition::Require(0), vec![append(&db)])
+            .unwrap();
+        let accepted = db.accept_submission("a", 0, acceptance()).unwrap();
+        let id = &accepted.records[0].id;
+        let failed = db.claim(1).unwrap().pop().unwrap();
+        let remote = db.claim_outbound(1).unwrap().pop().unwrap();
+        db.finish(&failed, Err(Error::Invalid)).unwrap();
+        db.retry_failed_delivery(&failed.account, id).unwrap();
+        let retry = db.claim(1).unwrap().pop().unwrap();
+        let finish_local = || db.finish(&retry, Ok(())).unwrap();
+        let finish_remote = || {
+            db.finish_outbound(&remote, DeliveryOutcome::Delivered)
+                .unwrap()
+        };
+        if local_last {
+            finish_remote()
+        } else {
+            finish_local()
+        }
+        assert_eq!(
+            db.submissions("a", None).unwrap().records[0].undo_status,
+            UndoStatus::Pending
+        );
+        if local_last {
+            finish_local()
+        } else {
+            finish_remote()
+        }
+        assert_eq!(
+            db.submissions("a", None).unwrap().records[0].undo_status,
+            UndoStatus::Final
+        );
+        db.run(|tx| {
+            assert!(
+                tx.get::<bool>(&tx.root.clone().tag(b'L').part(id))?
+                    .is_none()
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+}

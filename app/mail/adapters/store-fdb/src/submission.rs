@@ -18,8 +18,14 @@ fn reset(record: &mut SubmissionRecord) {
 
 impl Tx<'_> {
     pub fn submission_head(&self, id: &str) -> Result<(u64, usize), Error> {
+        if !mail_kernel::valid_identifier(id) {
+            return Err(Error::NotFound);
+        }
+        if let Some(head) = self.cached(&self.account(id).tag(b'S'))? {
+            return Ok(head);
+        }
         self.header(id)?;
-        Ok(self.get(&self.account(id).tag(b'S'))?.unwrap_or_default())
+        Ok((0, 0))
     }
 
     fn check(&self, id: &str, revision: u64) -> Result<(), Error> {
@@ -41,7 +47,7 @@ impl Tx<'_> {
         let root = self.account(account);
         let key = root.clone().tag(b's').part(id);
         let index = root.clone().tag(b'i').part(id);
-        let before: Option<SubmissionRecord> = self.get(&key)?;
+        let before: Option<SubmissionRecord> = self.cached(&key)?;
         let count = count
             .checked_sub(usize::from(before.is_some()))
             .ok_or(Error::Unavailable)?
@@ -92,7 +98,7 @@ impl Tx<'_> {
             self.remove(&self.root.clone().tag(b'L').part(&job.message));
         }
         if let Some(mut record) =
-            self.get::<SubmissionRecord>(&self.account(owner).tag(b's').part(&job.message))?
+            self.cached::<SubmissionRecord>(&self.account(owner).tag(b's').part(&job.message))?
             && record.undo_status == UndoStatus::Pending
         {
             let previous = record.clone();
@@ -207,8 +213,9 @@ impl SubmissionStore for FdbStore {
     ) -> Result<SubmissionSelection, SubmissionFailure> {
         self.try_run(|tx| {
             tx.check(account, revision)?;
-            let mut record: SubmissionRecord =
-                tx.require(&tx.account(account).tag(b's').part(id))?;
+            let mut record: SubmissionRecord = tx
+                .cached(&tx.account(account).tag(b's').part(id))?
+                .ok_or(Error::NotFound)?;
             let jobs = tx.list::<Job>(&tx.jobs(id), 101)?;
             if record.undo_status != UndoStatus::Pending
                 || jobs.is_empty()

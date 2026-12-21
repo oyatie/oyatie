@@ -16,26 +16,34 @@ fn publish(records: &mut dyn RecordsLog, dirty: &Dirty, revision: u64) -> Result
     }
     let account = format!("mail/{:x}", Sha256::digest(&dirty.account));
     let key = format!("{account}/{revision}");
-    // Preserve the original observation time on retries after a lost acknowledgement.
-    let observed = records
-        .spent(&dirty.tenant, &key)
-        .map_err(storage)?
-        .map_or_else(
-            || Clock.now_secs() as u64 * 1000,
-            |e| e.envelope.observed_at_epoch_ms,
-        );
-    let event = ActionEnvelope::new(
+    let mut event = ActionEnvelope::new(
         &dirty.tenant,
         &account,
         "mail.account.changed",
         key,
         1,
         revision.to_be_bytes().to_vec(),
-        observed,
+        Clock.now_secs() as u64 * 1000,
     )
     .map_err(|_| Error::Invalid)?;
-    records.append(event).map_err(storage)?;
-    Ok(())
+    match records.append(event.clone()) {
+        Ok(_) => Ok(()),
+        Err(RecordsLogError::IdempotencyConflict { .. }) => {
+            // Concurrent consumers can timestamp the same revision differently.
+            // Only the stored observation time may differ from this publication.
+            let winner = records
+                .spent(&event.tenant_id, &event.idempotency_key)
+                .map_err(storage)?
+                .ok_or(Error::Conflict)?;
+            event.observed_at_epoch_ms = winner.envelope.observed_at_epoch_ms;
+            if winner.envelope == event {
+                Ok(())
+            } else {
+                Err(Error::Conflict)
+            }
+        }
+        Err(error) => Err(storage(error)),
+    }
 }
 
 /// Consume one round of the Foundry Records feed. The first observation of
@@ -54,13 +62,21 @@ pub fn consume_mail(
         if count >= limit {
             break;
         }
-        let FeedRead::Changes { cursor, page } = feed.changes(c, &dirty.account, 10_000)? else {
+        let FeedRead::Changes {
+            cursor,
+            initial,
+            page,
+        } = feed.changes(c, &dirty.account, 10_000)?
+        else {
             continue;
         };
         if page.below_floor() || cursor.0 != page.since || page.revision < cursor.0 {
             return Err(Error::Conflict);
         }
         let mut revisions = BTreeSet::new();
+        if initial {
+            revisions.insert(cursor.0);
+        }
         for (rev, _) in page.rows {
             if rev <= cursor.0 || rev > page.revision {
                 return Err(Error::Conflict);

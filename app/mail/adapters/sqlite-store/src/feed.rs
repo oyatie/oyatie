@@ -9,6 +9,7 @@ use mail_kernel::Error;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 pub(super) const DDL: &str = "
+    CREATE TABLE IF NOT EXISTS feed_starts(consumer TEXT NOT NULL,account TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(consumer,account));
     CREATE TABLE IF NOT EXISTS feed_cursors(consumer TEXT NOT NULL,account TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(consumer,account));
     CREATE TABLE IF NOT EXISTS feed_dirty(consumer TEXT NOT NULL,tenant TEXT NOT NULL,account TEXT NOT NULL,not_before INTEGER NOT NULL DEFAULT 0,poison TEXT,PRIMARY KEY(consumer,account));
     CREATE INDEX IF NOT EXISTS feed_dirty_tenant ON feed_dirty(consumer,tenant,account);
@@ -42,7 +43,11 @@ pub(super) fn tail(db: &Connection, account: &str) -> Result<(String, u64, u64),
     .ok_or(Error::NotFound)
 }
 
-fn cursor(db: &Connection, consumer: Consumer, account: &str) -> Result<Option<u64>, Error> {
+pub(super) fn cursor(
+    db: &Connection,
+    consumer: Consumer,
+    account: &str,
+) -> Result<Option<u64>, Error> {
     db.query_row(
         "SELECT revision FROM feed_cursors WHERE consumer=?1 AND account=?2",
         params![consumer.name(), account],
@@ -138,8 +143,11 @@ impl ChangeFeed for SqliteStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
         let (tenant, revision, floor) = tail(&tx, account)?;
-        // Absent cursor ⇒ start at the tail.
-        let since = cursor(&tx, consumer, account)?.unwrap_or(revision);
+        let ack = cursor(&tx, consumer, account)?;
+        let since = match ack {
+            Some(revision) => revision,
+            None => super::feed_ops::observe(&tx, consumer, account, revision)?,
+        };
         if since < floor {
             // Poisoned here, in the store, with the cursor read: no scheduler
             // can forget to, and the key stops occupying a tenant slot.
@@ -155,8 +163,10 @@ impl ChangeFeed for SqliteStore {
             });
         }
         let page = history::page(&tx, account, since, limit)?;
+        tx.commit().map_err(storage)?;
         Ok(FeedRead::Changes {
             cursor: Cursor(since),
+            initial: ack.is_none(),
             page,
         })
     }
@@ -194,6 +204,7 @@ impl ChangeFeed for SqliteStore {
             params![consumer.name(), account, revision],
         )
         .map_err(storage)?;
+        super::feed_ops::clear_start(&tx, consumer, account)?;
         if revision == tail {
             tx.execute(
                 "DELETE FROM feed_dirty WHERE consumer=?1 AND account=?2",

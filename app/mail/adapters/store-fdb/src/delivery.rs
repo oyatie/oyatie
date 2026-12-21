@@ -99,7 +99,6 @@ impl DeliveryQueue for FdbStore {
             let (mut job, _, _): (Job, i64, String) = tx.require(&key)?;
             job.release_charge(tx)?;
             job.charge(tx, false)?;
-            job.owner = None;
             job.due = tx.now;
             job.claimed = false;
             job.attempt = 0;

@@ -108,6 +108,23 @@ impl Transaction {
         unsafe { sys::fdb_transaction_clear(self.ptr(), k, kn) }
     }
 
+    pub(crate) fn read_conflict(&self, key: &[u8]) -> Result<(), FdbError> {
+        let mut end = key.to_vec();
+        end.push(0);
+        let ((b, bn), (e, en)) = (parts(key), parts(&end));
+        const FDB_CONFLICT_RANGE_TYPE_READ: c_int = 0;
+        check(unsafe {
+            sys::fdb_transaction_add_conflict_range(
+                self.ptr(),
+                b,
+                bn,
+                e,
+                en,
+                FDB_CONFLICT_RANGE_TYPE_READ,
+            )
+        })
+    }
+
     pub fn clear_range(&self, begin: &[u8], end: &[u8]) {
         let ((b, bn), (e, en)) = (parts(begin), parts(end));
         unsafe { sys::fdb_transaction_clear_range(self.ptr(), b, bn, e, en) }

@@ -240,7 +240,7 @@ impl MetadataStore for SqliteStore {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
-        let retention = history::compact(&tx, account, now, policy, cursors)?;
+        let retention = history::compact(&tx, account, now, policy, cursors, &self.enabled)?;
         tx.commit().map_err(storage)?;
         Ok(retention)
     }

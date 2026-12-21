@@ -16,7 +16,9 @@ impl Tx<'_> {
         if !valid_identifier(id) {
             return Err(Error::NotFound);
         }
-        let account: Account = self.require(&self.account(id).tag(b'h'))?;
+        let account: Account = self
+            .cached(&self.account(id).tag(b'h'))?
+            .ok_or(Error::NotFound)?;
         if account.id != id || !account.messages.is_empty() || !account.mailboxes.is_empty() {
             return Err(Error::Unavailable);
         }
@@ -51,7 +53,6 @@ impl Tx<'_> {
         let mut result = Vec::new();
         for id in ids {
             if let Some(m) = self.get(&self.message(account, id))? {
-                crate::mapped();
                 result.push(m);
             }
         }
@@ -168,9 +169,6 @@ impl MetadataStore for FdbStore {
         self.run(|tx| {
             let mut a = tx.folders(id)?;
             a.messages = tx.list(&tx.account(id).tag(b'm'), usize::MAX)?;
-            for _ in &a.messages {
-                crate::mapped();
-            }
             Ok(a)
         })
     }
@@ -194,7 +192,6 @@ impl MetadataStore for FdbStore {
             let prefix = tx.account(account).tag(b'u').part(mailbox);
             let mut uids = Vec::new();
             for (k, v) in tx.rows(prefix.range(), usize::MAX, false)? {
-                crate::mapped();
                 let uid = u32::from_be_bytes(
                     k[prefix.as_bytes().len()..]
                         .try_into()

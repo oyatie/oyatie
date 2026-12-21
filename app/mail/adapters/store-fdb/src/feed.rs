@@ -1,12 +1,38 @@
+use crate::change_feed::Mark;
 use crate::{
     FdbStore,
     key::{Key, read_u64},
     transaction::{Tx, decode},
 };
-use mail_api::{Consumer, HistoryPage};
+use mail_api::{Consumer, Cursor, HistoryPage};
 use mail_kernel::{Account, Error, HistoryEntry, Retention, RetentionPolicy};
 
 impl Tx<'_> {
+    pub fn observe(&mut self, c: Consumer, a: &Account) -> Result<(Cursor, bool), Error> {
+        if let Some(rev) = self.get(&self.cursor(c, &a.id))? {
+            return Ok((Cursor(rev), false));
+        }
+        let key = self.dirty_key(c, &a.id);
+        if let Some(mut mark) = self.get::<Mark>(&key)? {
+            if let Some(start) = mark.start {
+                return Ok((Cursor(start), true));
+            }
+            mark.start = Some(a.revision);
+            self.set(&key, &mark)?;
+        }
+        Ok((Cursor(a.revision), true))
+    }
+
+    fn position(&self, c: Consumer, a: &Account) -> Result<u64, Error> {
+        if let Some(rev) = self.get(&self.cursor(c, &a.id))? {
+            return Ok(rev);
+        }
+        Ok(self
+            .get::<Mark>(&self.dirty_key(c, &a.id))?
+            .and_then(|mark| mark.start)
+            .unwrap_or(a.revision))
+    }
+
     pub fn record(&mut self, a: &Account, entries: &[HistoryEntry]) -> Result<(), Error> {
         let root = self.account(&a.id);
         let history = root.clone().tag(b'H').u64(a.revision);
@@ -49,7 +75,6 @@ impl Tx<'_> {
                 page.revision = page.rows.last().ok_or(Error::OverQuota)?.0;
                 break;
             }
-            crate::mapped();
             page.rows.push((revision, decode(&value)?));
         }
         Ok(page)

@@ -4,8 +4,8 @@ use crate::{
 };
 use mail_kernel::Error;
 use serde::{Serialize, de::DeserializeOwned};
-use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::{any::Any, cell::RefCell, collections::BTreeMap};
 
 pub(crate) type Row = (Vec<u8>, Vec<u8>);
 pub(crate) type Rows = Vec<Row>;
@@ -19,6 +19,9 @@ pub(crate) enum Commit {
 
 pub(crate) trait Engine {
     fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error>;
+    fn read_conflict(&self, key: &[u8]) -> Result<(), Error> {
+        self.read(key).map(|_| ())
+    }
     fn read_many(&self, keys: &[Key]) -> Result<Vec<Option<Vec<u8>>>, Error> {
         keys.iter().map(|k| self.read(k.as_bytes())).collect()
     }
@@ -50,7 +53,9 @@ pub(crate) fn nonce() -> Result<String, Error> {
 }
 
 pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
-    serde_json::from_slice(bytes).map_err(|_| Error::Unavailable)
+    let row = serde_json::from_slice(bytes).map_err(|_| Error::Unavailable)?;
+    crate::mapped();
+    Ok(row)
 }
 
 pub(crate) struct Tx<'a> {
@@ -60,6 +65,7 @@ pub(crate) struct Tx<'a> {
     pub enabled: &'a [mail_api::Consumer],
     dirty: bool,
     prefetched: BTreeMap<Key, Option<Vec<u8>>>,
+    decoded: RefCell<BTreeMap<Key, Box<dyn Any>>>,
 }
 
 impl Tx<'_> {
@@ -93,6 +99,24 @@ impl Tx<'_> {
             .transpose()
     }
 
+    // Only memoize keys shared by multiple steps of the same transaction.
+    pub fn cached<T: DeserializeOwned + Clone + 'static>(
+        &self,
+        key: &Key,
+    ) -> Result<Option<T>, Error> {
+        if let Some(row) = self.decoded.borrow().get(key) {
+            return row
+                .downcast_ref::<Option<T>>()
+                .cloned()
+                .ok_or(Error::Unavailable);
+        }
+        let row = self.get::<T>(key)?;
+        self.decoded
+            .borrow_mut()
+            .insert(key.clone(), Box::new(row.clone()));
+        Ok(row)
+    }
+
     pub fn require<T: DeserializeOwned>(&self, key: &Key) -> Result<T, Error> {
         self.get(key)?.ok_or(Error::NotFound)
     }
@@ -104,6 +128,7 @@ impl Tx<'_> {
         }
         self.dirty = true;
         self.engine.put(key.as_bytes(), &bytes);
+        self.decoded.get_mut().remove(key);
         if let Some(cached) = self.prefetched.get_mut(key) {
             *cached = Some(bytes);
         }
@@ -111,6 +136,7 @@ impl Tx<'_> {
     }
 
     pub fn remove(&mut self, key: &Key) {
+        self.decoded.get_mut().remove(key);
         if let Some(cached) = self.prefetched.get_mut(key) {
             *cached = None
         }
@@ -123,6 +149,9 @@ impl Tx<'_> {
 
     pub fn clear(&mut self, range: KeyRange) {
         self.dirty = true;
+        self.decoded.get_mut().retain(|k, _| {
+            k.as_bytes() < range.begin.as_slice() || k.as_bytes() >= range.end.as_slice()
+        });
         self.prefetched.retain(|k, _| {
             k.as_bytes() < range.begin.as_slice() || k.as_bytes() >= range.end.as_slice()
         });
@@ -200,11 +229,35 @@ impl FdbStore {
             enabled: &self.enabled,
             dirty: false,
             prefetched: BTreeMap::new(),
+            decoded: RefCell::default(),
         })
     }
 
     #[cfg(not(any(feature = "fdb", test)))]
     fn engine(&self) -> Result<Box<dyn Engine + '_>, Error> {
+        Err(Error::Unavailable)
+    }
+
+    // Only a committed fence proves the mutation can be retried. Busy here
+    // describes the probe, while the original commit may already be visible.
+    fn committed(&self, key: &Key, id: &str) -> Result<bool, Error> {
+        let probe = || {
+            let mut check = self.begin()?;
+            if check.get::<String>(key)?.as_deref() == Some(id) {
+                return Ok(true);
+            }
+            check.set(key, &String::new())?;
+            match check.engine.commit()? {
+                Commit::Applied => Ok(false),
+                Commit::Retry | Commit::Uncertain => Err(Error::Busy),
+            }
+        };
+        for _ in 0..5 {
+            match probe() {
+                Err(Error::Busy) => continue,
+                result => return result,
+            }
+        }
         Err(Error::Unavailable)
     }
 
@@ -227,23 +280,17 @@ impl FdbStore {
             }
             let key = tx.root.clone().tag(b'!').part(&SLOT.with(Clone::clone)?);
             let id = nonce()?;
-            let _: Option<String> = tx.get(&key)?;
+            // Register a read conflict with any fence on this worker slot.
+            // Only recovery needs the contents of the previous decision.
+            tx.engine.read_conflict(key.as_bytes())?;
             tx.set(&key, &id)?;
             match tx.engine.commit()? {
                 Commit::Applied => return Ok(output),
                 Commit::Retry => continue,
                 Commit::Uncertain => {
                     drop(tx);
-                    // A successful conflicting write fences a delayed commit.
-                    // An unreadable decision must never trigger a blind replay.
-                    let mut check = self.begin()?;
-                    if check.get::<String>(&key)?.as_ref() == Some(&id) {
+                    if self.committed(&key, &id)? {
                         return Ok(output);
-                    }
-                    check.set(&key, &String::new())?;
-                    match check.engine.commit()? {
-                        Commit::Applied => continue,
-                        _ => return Err(Error::Unavailable.into()),
                     }
                 }
             }
