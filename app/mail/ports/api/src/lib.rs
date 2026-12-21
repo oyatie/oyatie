@@ -12,7 +12,7 @@ pub use replica::ObjectReplica;
 mod submission;
 mod submission_store;
 pub use blob_store::{BlobStore, COMMAND_RESERVATION_SECS, UPLOAD_RESERVATION_SECS};
-pub use change_feed::{AuditRow, ChangeFeed, Cursor, Dirty, FeedRead, Resume};
+pub use change_feed::{AuditRow, ChangeFeed, Cursor, Dirty, FeedRead, FeedSource, Resume};
 pub use lease::{
     BATCH_LEASE_MESSAGES, BATCH_LEASE_SECS, Clock, Epoch, NODE_LEASE_SECS, NodeLease,
     QUEUE_LEASE_SECS,

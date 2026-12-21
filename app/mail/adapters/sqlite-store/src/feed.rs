@@ -89,28 +89,18 @@ impl ChangeFeed for SqliteStore {
         // Tenants in round-robin order from the resume position, wrapping;
         // within a tenant, the least recently deferred key first, then the
         // oldest — a key re-marked after a tail ack rejoins at the back.
-        let mut tenants = db
-            .prepare("SELECT DISTINCT tenant FROM feed_dirty WHERE consumer=?1 AND poison IS NULL AND not_before<=?2 ORDER BY tenant")
-            .map_err(storage)?;
-        let all: Vec<String> = tenants
-            .query_map(params![consumer.name(), now], |r| r.get(0))
-            .map_err(storage)?
-            .inspect(|_| crate::count_row())
-            .collect::<Result<_, _>>()
-            .map_err(storage)?;
-        let start = resume
-            .after_tenant
-            .as_ref()
-            .map_or(0, |t| all.iter().position(|x| x > t).unwrap_or(0));
+        if limit == 0 || per_tenant == 0 {
+            return Ok(Vec::new());
+        }
+        let tenants = super::feed_source::ready_tenants(&db, consumer, resume, now, limit)?;
         let mut out = Vec::new();
         let mut accounts = db
             .prepare("SELECT account,not_before FROM feed_dirty WHERE consumer=?1 AND tenant=?2 AND poison IS NULL AND not_before<=?3 ORDER BY not_before,rowid LIMIT ?4")
             .map_err(storage)?;
-        for i in 0..all.len() {
+        for tenant in tenants {
             if out.len() >= limit {
                 break;
             }
-            let tenant = &all[(start + i) % all.len()];
             let rows = accounts
                 .query_map(
                     params![
@@ -132,7 +122,7 @@ impl ChangeFeed for SqliteStore {
                     not_before,
                 });
             }
-            resume.after_tenant = Some(tenant.clone());
+            resume.after_tenant = Some(tenant);
         }
         Ok(out)
     }
@@ -199,11 +189,14 @@ impl ChangeFeed for SqliteStore {
         if poisoned.is_some() {
             return Err(Error::Forbidden);
         }
-        tx.execute(
+        let changed = tx.execute(
             "INSERT INTO feed_cursors(consumer,account,revision) VALUES(?1,?2,?3) ON CONFLICT(consumer,account) DO UPDATE SET revision=max(revision,excluded.revision)",
             params![consumer.name(), account, revision],
         )
         .map_err(storage)?;
+        if changed != 1 {
+            return Err(Error::Unavailable);
+        }
         super::feed_ops::clear_start(&tx, consumer, account)?;
         if revision == tail {
             tx.execute(

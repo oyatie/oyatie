@@ -23,6 +23,7 @@ rust_binary(
     visibility = ["PUBLIC"],
     deps = [
         "//app/mail/ports/api:mail-api",
+        "//app/foundry/facade/mail-records-app:foundry-mail-records-app",
         "//app/mail/adapters/smtp-relay:mail-smtp-relay",
         "//app/mail/adapters/store-fdb:mail-store-fdb",
         "//app/mail/core/kernel:mail-kernel",
@@ -45,6 +46,7 @@ rust_test(
     visibility = ["PUBLIC"],
     deps = [
         "//app/mail/ports/api:mail-api",
+        "//app/foundry/facade/mail-records-app:foundry-mail-records-app",
         "//app/mail/adapters/smtp-relay:mail-smtp-relay",
         "//app/mail/adapters/store-fdb:mail-store-fdb",
         "//app/mail/core/kernel:mail-kernel",
@@ -102,6 +104,23 @@ rust_test(
         "third-party//mail/tls:rustls",
         "third-party//:reqwest",
         "third-party//:serde_json",
+        "third-party//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "mail-app-records",
+    srcs = glob(["tests/records.rs", "tests/records/*.rs"]),
+    crate = "records",
+    crate_root = "tests/records.rs",
+    env = {"MAIL_APP_BINARY": "$(location :mail-app-bin)"},
+    visibility = ["PUBLIC"],
+    deps = [
+        "//app/foundry/facade/mail-records-app:foundry-mail-records-app",
+        "//app/mail/ports/api:mail-api",
+        "//app/mail/core/kernel:mail-kernel",
+        "//app/mail/adapters/sqlite-store:mail-sqlite-store",
+        "third-party//mail/sqlite:rusqlite",
         "third-party//:tempfile",
     ],
 )

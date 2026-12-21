@@ -1,0 +1,11 @@
+rust_library(
+    name = "foundry-mail-records-app",
+    srcs = glob(["src/**/*.rs"]),
+    crate = "foundry_mail_records_app",
+    crate_root = "src/lib.rs",
+    visibility = ["PUBLIC"],
+    deps = [
+        "//app/foundry/adapters/draft/records-sqlite:foundry-records-sqlite-draft",
+        "//app/mail/ports/api:mail-api",
+    ],
+)

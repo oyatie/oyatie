@@ -54,6 +54,16 @@ pub fn consume_mail(
     resume: &mut Resume,
     limit: usize,
 ) -> Result<usize, Error> {
+    consume_checked(feed, records, resume, limit, || Ok(()))
+}
+
+pub(super) fn consume_checked(
+    feed: &dyn ChangeFeed,
+    records: &mut dyn RecordsLog,
+    resume: &mut Resume,
+    limit: usize,
+    before_ack: impl Fn() -> Result<(), Error>,
+) -> Result<usize, Error> {
     let c = Consumer::FoundryRecords;
     let now = Clock.now_secs();
     let limit = limit.min(1000);
@@ -62,6 +72,9 @@ pub fn consume_mail(
         if count >= limit {
             break;
         }
+        // A single busy account can fill the round before we visit the
+        // remainder of the scheduled page. Resume after the last visit.
+        resume.after_tenant = Some(dirty.tenant.clone());
         let FeedRead::Changes {
             cursor,
             initial,
@@ -94,6 +107,7 @@ pub fn consume_mail(
                 }
                 count += 1;
             }
+            before_ack()?;
             feed.acknowledge(c, &dirty.account, rev, now, 0)?;
         }
     }

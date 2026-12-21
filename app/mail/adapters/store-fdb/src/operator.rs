@@ -116,3 +116,45 @@ impl Tx<'_> {
             .collect()
     }
 }
+
+impl Tx<'_> {
+    fn destination(&self, consumer: Consumer) -> Result<Option<[u8; 32]>, Error> {
+        if self
+            .rows(self.root.clone().tag(b'P').range(), 1, false)?
+            .is_empty()
+        {
+            return Err(Error::NotFound);
+        }
+        self.get(&self.root.clone().tag(b'T').part(consumer.name()))
+    }
+}
+
+impl mail_api::FeedSource for FdbStore {
+    fn destination(&self, consumer: Consumer) -> Result<Option<[u8; 32]>, Error> {
+        self.run(|tx| tx.destination(consumer))
+    }
+
+    fn register_destination(
+        &self,
+        consumer: Consumer,
+        id: [u8; 32],
+        operator: &str,
+    ) -> Result<(), Error> {
+        self.run(|tx| {
+            if let Some(existing) = tx.destination(consumer)? {
+                return if existing == id {
+                    Ok(())
+                } else {
+                    Err(Error::Conflict)
+                };
+            }
+            tx.set(&tx.root.clone().tag(b'T').part(consumer.name()), &id)?;
+            tx.audit_action(
+                "destination-registered",
+                operator,
+                "initialize change consumer",
+                consumer.name().into(),
+            )
+        })
+    }
+}

@@ -9,6 +9,7 @@ mod delivery;
 mod failures;
 mod feed;
 mod feed_ops;
+mod feed_source;
 mod history;
 mod mutation;
 mod outbound;
@@ -74,12 +75,16 @@ impl SqliteStore {
         db.busy_timeout(Duration::from_secs(5)).map_err(storage)?;
         schema::initialize(&db)?.map_err(OpenError::Refused)?;
         submission_schema::initialize(&db)?;
-        Ok(Self {
+        Ok(Self::from_connection(db))
+    }
+
+    fn from_connection(db: Connection) -> Self {
+        Self {
             connection: Mutex::new(db),
             enabled: vec![],
             #[cfg(feature = "contract")]
             scratch: None,
-        })
+        }
     }
 
     /// Enable `ChangeFeed` consumers for this cell (configuration, not state).

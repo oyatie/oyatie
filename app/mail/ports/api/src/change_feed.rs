@@ -107,3 +107,16 @@ pub trait ChangeFeed: Send + Sync {
     ) -> Result<u64, Error>;
     fn audit(&self, limit: usize) -> Result<Vec<AuditRow>, Error>;
 }
+
+/// Bind a consumer's durable cursors to one destination. Registration is
+/// atomic and retryable for the same identity. A different log cannot inherit
+/// the acknowledgements of the previous log.
+pub trait FeedSource: ChangeFeed {
+    fn destination(&self, consumer: Consumer) -> Result<Option<[u8; 32]>, Error>;
+    fn register_destination(
+        &self,
+        consumer: Consumer,
+        id: [u8; 32],
+        operator: &str,
+    ) -> Result<(), Error>;
+}

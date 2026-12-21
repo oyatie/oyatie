@@ -3,7 +3,7 @@ use mail_kernel::Account;
 use mail_store_fdb::{FdbConfig, FdbStore, S3Region};
 use std::{env, sync::Arc};
 
-fn storage(config: FdbConfig, serve: bool) -> Result<FdbStore, String> {
+pub(super) fn storage(config: FdbConfig, serve: bool) -> Result<FdbStore, String> {
     if let Some(reason) = FdbStore::refusal() {
         return Err(reason.into());
     }
