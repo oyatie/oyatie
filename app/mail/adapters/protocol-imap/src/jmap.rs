@@ -11,6 +11,10 @@ use serde_json::{Value, json};
 use session::MAX_REQUEST;
 use std::sync::Arc;
 
+/// An optional router extension. Signal once when the listener starts draining.
+#[derive(Clone)]
+pub struct EventStreamShutdown(pub tokio::sync::watch::Receiver<()>);
+
 #[derive(Clone)]
 struct Jmap {
     service: Arc<MailService>,

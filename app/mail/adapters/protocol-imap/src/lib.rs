@@ -6,7 +6,7 @@ mod sasl;
 mod smtp;
 mod wire;
 pub use imap::{imap_session, imap_starttls_session, list_matches, render as fetch_render};
-pub use jmap::jmap_router;
+pub use jmap::{EventStreamShutdown, jmap_router};
 pub use pop::{pop_session, pop_starttls_session};
 pub use sasl::oauth_bearer;
 pub use smtp::{

@@ -2,6 +2,9 @@
 mod config;
 #[path = "facade_review/direct.rs"]
 mod direct;
+#[cfg(unix)]
+#[path = "facade_review/events.rs"]
+mod events;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpStream,
@@ -30,16 +33,21 @@ impl Fixture {
         Self { root, cert, key }
     }
     fn command(&self) -> Command {
+        let mut command = self.listener();
+        command
+            .arg("serve")
+            .arg(self.root.path().join("mail.db"))
+            .arg(&self.cert)
+            .arg(&self.key);
+        command
+    }
+    fn listener(&self) -> Command {
         let binary = option_env!("MAIL_APP_BINARY")
             .or(option_env!("CARGO_BIN_EXE_mail-app"))
             .unwrap();
         let mut command = Command::new(binary);
         command
             .stdin(Stdio::null())
-            .arg("serve")
-            .arg(self.root.path().join("mail.db"))
-            .arg(&self.cert)
-            .arg(&self.key)
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         for name in [
@@ -93,6 +101,32 @@ fn launch(mut command: Command) -> (Server, Vec<String>) {
     (server, endpoints)
 }
 struct Server(Child);
+#[cfg(unix)]
+impl Server {
+    fn terminate(&self) {
+        assert!(
+            Command::new("kill")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .args(["-TERM", &self.0.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    fn wait_for_shutdown(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            assert!(Instant::now() < deadline, "shutdown did not complete");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -186,16 +220,7 @@ fn pop_tls_admission_shares_mail_capacity_and_graceful_shutdown_drains_sessions(
     }
     #[cfg(unix)]
     {
-        assert!(
-            Command::new("kill")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .args(["-TERM", &server.0.id().to_string()])
-                .status()
-                .unwrap()
-                .success()
-        );
+        server.terminate();
         std::thread::sleep(Duration::from_millis(100));
         assert!(
             server.0.try_wait().unwrap().is_none(),
@@ -205,14 +230,6 @@ fn pop_tls_admission_shares_mail_capacity_and_graceful_shutdown_drains_sessions(
             peer.get_mut().write_all(b"QUIT\r\n").unwrap();
             assert!(line(&mut peer).starts_with(if is_pop { "+OK" } else { "221" }));
         }
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Some(status) = server.0.try_wait().unwrap() {
-                assert!(status.success());
-                break;
-            }
-            assert!(Instant::now() < deadline, "shutdown did not complete");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        server.wait_for_shutdown();
     }
 }
