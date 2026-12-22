@@ -93,12 +93,15 @@ rust_test(
 
 rust_test(
     name = "mail-app-facade-review",
-    srcs = ["tests/facade_review.rs", "tests/facade_review/config.rs", "tests/facade_review/direct.rs"],
+    srcs = ["tests/facade_review.rs", "tests/facade_review/config.rs", "tests/facade_review/direct.rs", "tests/facade_review/events.rs"],
     crate = "facade_review",
     crate_root = "tests/facade_review.rs",
     env = {"MAIL_APP_BINARY": "$(location :mail-app-bin)"},
     visibility = ["PUBLIC"],
     deps = [
+        "//app/mail/ports/api:mail-api",
+        "//app/mail/core/kernel:mail-kernel",
+        "//app/mail/adapters/sqlite-store:mail-sqlite-store",
         "third-party//:base64",
         "third-party//:rcgen",
         "third-party//mail/tls:rustls",

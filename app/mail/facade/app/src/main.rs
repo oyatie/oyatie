@@ -100,7 +100,10 @@ async fn serve<
     }
     let capacity = Arc::new(Semaphore::new(128));
     let mut sessions = tokio::task::JoinSet::new();
-    let app = mail_protocol_imap::jmap_router(service.clone(), public_url.into());
+    let (stop, mut stopped) = tokio::sync::watch::channel(());
+    let app = mail_protocol_imap::jmap_router(service.clone(), public_url.into()).layer(
+        axum::Extension(mail_protocol_imap::EventStreamShutdown(stopped.clone())),
+    );
     eprintln!(
         "mail-app: SMTP {}; IMAPS {}; JMAP {public_url}; SUBMISSIONS {}; IMAP STARTTLS {}; SUBMISSION STARTTLS {}; POPS {}; POP STARTTLS {}",
         smtp.local_addr()?,
@@ -111,7 +114,6 @@ async fn serve<
         pop.local_addr()?,
         pop_starttls.local_addr()?
     );
-    let (stop, stopped) = tokio::sync::oneshot::channel();
     let (delivery_stop, delivery_stopped) = tokio::sync::oneshot::channel();
     let mut delivery_task = tokio::spawn(delivery::run(service.clone(), delivery_stopped));
     let (sweep_stop, sweep_stopped) = tokio::sync::oneshot::channel();
@@ -135,8 +137,8 @@ async fn serve<
     let http_tls = tls.clone();
     let mut http_task = tokio::spawn(async move {
         axum::serve(https::HttpsListener::new(https, http_tls), app)
-            .with_graceful_shutdown(async {
-                let _ = stopped.await;
+            .with_graceful_shutdown(async move {
+                let _ = stopped.changed().await;
             })
             .await
     });
