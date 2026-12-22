@@ -58,3 +58,38 @@ fn a_broken_store_fails_gates_two_through_six_and_no_other() {
     }
     assert_eq!(gates, [2, 3, 4, 5, 6]);
 }
+
+#[test]
+fn a_one_account_poll_does_not_materialize_every_ready_tenant() {
+    use mail_api::{ChangeFeed, MetadataStore, Precondition, Resume};
+    use mail_kernel::Command;
+    use mail_sqlite_store::contract::{reset_rows, rows_read};
+
+    let db = sqlite(
+        &Consumer::ALL,
+        &[
+            ("a", "ta", "a@example.org"),
+            ("b", "tb", "b@example.org"),
+            ("c", "tc", "c@example.org"),
+        ],
+    );
+    for id in ["a", "b", "c"] {
+        db.execute(
+            id,
+            Precondition::Require(0),
+            vec![Command::CreateMailbox {
+                name: "work".into(),
+            }],
+        )
+        .unwrap();
+    }
+    let mut resume = Resume::default();
+    for expected in ["a", "b", "c", "a"] {
+        reset_rows();
+        let page = db
+            .dirty(Consumer::FoundryRecords, &mut resume, 0, 1, 1)
+            .unwrap();
+        assert_eq!(page[0].account, expected);
+        assert_eq!(rows_read(), 2);
+    }
+}

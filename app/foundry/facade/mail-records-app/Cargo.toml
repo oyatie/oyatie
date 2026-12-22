@@ -1,0 +1,14 @@
+[package]
+name = "foundry-mail-records-app"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+foundry-records-sqlite-draft = { path = "../../adapters/draft/records-sqlite" }
+mail-api = { path = "../../../mail/ports/api" }
+
+[lints]
+workspace = true

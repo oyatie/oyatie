@@ -10,6 +10,7 @@ publish = false
 fdb = ["mail-store-fdb/fdb"]
 
 [dependencies]
+foundry-mail-records-app = { path = "../../../foundry/facade/mail-records-app" }
 mail-store-fdb = { path = "../../adapters/store-fdb" }
 mail-api = { path = "../../ports/api" }
 mail-smtp-relay = { path = "../../adapters/smtp-relay" }

@@ -9,7 +9,9 @@
 
 use foundry_store_local_draft::{LocalStoreGuard, StoreOpen};
 mod mail;
+mod mail_log;
 pub use mail::consume_mail;
+pub use mail_log::MailLog;
 
 use std::path::Path;
 
@@ -28,13 +30,11 @@ impl SqliteRecordsLog {
         Self::open_with_access(path, access)
     }
 
-    pub fn open_with_access(path: &Path, access: LocalStoreGuard) -> Result<Self, RecordsLogError> {
+    fn connect(path: &Path, access: LocalStoreGuard) -> Result<Self, RecordsLogError> {
         access.validate(path).map_err(access_error)?;
         let connection = Connection::open_with_flags(
             access.path(),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
-                | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
-                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(storage)?;
         access
@@ -42,12 +42,23 @@ impl SqliteRecordsLog {
                 access_error(foundry_store_local_draft::StoreAccessError::IdentityChanged)
             })?))
             .map_err(access_error)?;
-        connection
+        Ok(Self { connection, access })
+    }
+
+    fn configure(&self) -> Result<(), RecordsLogError> {
+        self.connection
             .execute_batch(
-                "PRAGMA journal_mode = WAL;
-                 PRAGMA synchronous = FULL;
-                 PRAGMA foreign_keys = ON;
-                 CREATE TABLE IF NOT EXISTS action_log (
+                "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;",
+            )
+            .map_err(storage)
+    }
+
+    pub fn open_with_access(path: &Path, access: LocalStoreGuard) -> Result<Self, RecordsLogError> {
+        let log = Self::connect(path, access)?;
+        log.configure()?;
+        log.connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS action_log (
                      tenant_id            TEXT    NOT NULL,
                      ordinal              INTEGER NOT NULL,
                      object_ref           TEXT    NOT NULL,
@@ -65,8 +76,8 @@ impl SqliteRecordsLog {
                      ON action_log (tenant_id, object_ref);",
             )
             .map_err(storage)?;
-        access.validate(path).map_err(access_error)?;
-        Ok(Self { connection, access })
+        log.access.validate(path).map_err(access_error)?;
+        Ok(log)
     }
 }
 
@@ -109,7 +120,7 @@ impl RecordsLog for SqliteRecordsLog {
                 |row| row.get(0),
             )
             .map_err(storage)?;
-        transaction
+        let inserted = transaction
             .execute(
                 "INSERT INTO action_log (tenant_id, ordinal, object_ref, object_sequence,
                      action_type, idempotency_key, schema_revision, payload,
@@ -128,6 +139,11 @@ impl RecordsLog for SqliteRecordsLog {
                 ],
             )
             .map_err(storage)?;
+        if inserted != 1 {
+            return Err(RecordsLogError::Storage {
+                detail: "Records append did not insert its envelope".into(),
+            });
+        }
         transaction.commit().map_err(storage)?;
         Ok(Receipt {
             ordinal,

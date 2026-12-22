@@ -214,6 +214,9 @@ pub(super) fn initialize(db: &Connection) -> Result<Result<(), Refusal>, Error> 
             Ok(Err(Refusal::AboveVersion { found: version }))
         }
         SchemaState::Complete { .. } => {
+            if super::feed_source::registered(db)? {
+                super::feed_source::validate_tables(db)?;
+            }
             db.execute_batch(&format!("{DDL}{}{}", super::blob::DDL, super::feed::DDL))
                 .map_err(storage)?;
             Ok(Ok(()))

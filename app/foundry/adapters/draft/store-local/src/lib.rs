@@ -13,6 +13,7 @@ use std::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StoreOpen {
     Create,
+    CreateNew,
     Existing,
 }
 
@@ -56,7 +57,13 @@ impl LocalStoreGuard {
         {
             return Err(StoreAccessError::UnsupportedPath);
         }
-        let file = OpenOptions::new()
+        let mut options = OpenOptions::new();
+        if open == StoreOpen::CreateNew {
+            options.create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        }
+        let file = options
             .read(true)
             .write(true)
             .create(open == StoreOpen::Create)

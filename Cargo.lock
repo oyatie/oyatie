@@ -2532,6 +2532,14 @@ name = "foundry-edits"
 version = "0.1.0"
 
 [[package]]
+name = "foundry-mail-records-app"
+version = "0.1.0"
+dependencies = [
+ "foundry-records-sqlite-draft",
+ "mail-api",
+]
+
+[[package]]
 name = "foundry-model-api"
 version = "0.1.0"
 dependencies = [
@@ -6340,6 +6348,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64",
+ "foundry-mail-records-app",
  "mail-api",
  "mail-auth",
  "mail-kernel",
